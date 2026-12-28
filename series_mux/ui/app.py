@@ -779,9 +779,8 @@ class SeriesMuxWindow(QMainWindow):
     def _rename_slot_global(self, slot_id: str, new_title: str) -> None:
         if self._is_busy():
             return
-        if self.project.set_slot_title_all(slot_id, new_title):
-            if self.project.show_season_master:
-                self._meta_timer.start()
+        if self.project.set_slot_title_all(slot_id, new_title) and self.project.show_season_master:
+            self._meta_timer.start()
 
     def _change_slot_lang_global(self, slot_id: str, new_lang: str) -> None:
         if self._is_busy():

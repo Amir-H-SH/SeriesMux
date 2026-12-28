@@ -84,20 +84,20 @@ jobs:
           $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
           $shaUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256"
           $zipPath = "ffmpeg-essentials.zip"
-          $expectedHash = ""
+          $shaPath = "ffmpeg-essentials.zip.sha256"
           for ($i = 1; $i -le 3; $i++) {
             try {
               Invoke-WebRequest -Uri $url -OutFile $zipPath -TimeoutSec 120
-              $shaResp = Invoke-WebRequest -Uri $shaUrl -UseBasicParsing -TimeoutSec 30
-              $expectedHash = ([System.Text.Encoding]::UTF8.GetString($shaResp.Content)).Trim().Split(" ")[0].ToLower()
+              Invoke-WebRequest -Uri $shaUrl -OutFile $shaPath -TimeoutSec 30
               break
             } catch {
               if ($i -eq 3) { throw }
               Start-Sleep -Seconds 5
             }
           }
+          $expectedHash = (Get-Content $shaPath -Raw).Trim().Split()[0].ToLower()
           $actualZipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
-          if (-not $expectedHash -or $actualZipHash -ne $expectedHash) {
+          if ($expectedHash.Length -ne 64 -or $actualZipHash -ne $expectedHash) {
             throw "FFmpeg archive SHA256 mismatch: expected '$expectedHash', got '$actualZipHash'"
           }
           Write-Host "Verified FFmpeg archive SHA256: $actualZipHash"

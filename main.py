@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import io
 import os
@@ -18,19 +19,15 @@ def _ensure_console_streams() -> None:
             attached = False
         if attached:
             if sys.stdout is None:
-                try:
+                with contextlib.suppress(OSError):
                     sys.stdout = open(  # noqa: SIM115
                         "CONOUT$", "w", encoding="utf-8", errors="replace"
                     )
-                except OSError:
-                    pass
             if sys.stderr is None:
-                try:
+                with contextlib.suppress(OSError):
                     sys.stderr = open(  # noqa: SIM115
                         "CONOUT$", "w", encoding="utf-8", errors="replace"
                     )
-                except OSError:
-                    pass
 
     if sys.stdout is None:
         try:

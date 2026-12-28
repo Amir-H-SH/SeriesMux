@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import subprocess
 import tempfile
@@ -281,10 +282,8 @@ class BatchMuxRunner:
         )
         all_source_paths: set[Path] = set()
         for item in sorted_eps:
-            try:
+            with contextlib.suppress(OSError):
                 all_source_paths.add(item.video_path.resolve())
-            except OSError:
-                pass
         written_output_paths: set[Path] = set()
 
         total = len(sorted_eps)
@@ -323,10 +322,8 @@ class BatchMuxRunner:
                 break
 
             if result.output_path is not None:
-                try:
+                with contextlib.suppress(OSError):
                     written_output_paths.add(result.output_path.resolve())
-                except OSError:
-                    pass
 
             if on_progress:
                 on_progress(idx, total, ep.episode_num)
