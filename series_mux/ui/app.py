@@ -1,11 +1,11 @@
-"""Main PySide6 desktop window for SeriesMux (unified workspace, Light/Dark themes, movies & series)."""
+"""Main PySide6 desktop window for SeriesMux (slim app bar, unified workspace, movies & series)."""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QSettings, QTimer, QUrl
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -17,7 +17,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -41,7 +40,6 @@ from ..media import check_required_binaries
 from ..models import BatchMuxReport, MediaKind, ProjectMode
 from ..parser import AUDIO_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS
 from ..project import SeriesProject
-from ..subtitle import normalize_lang_code
 from .dialogs import HelpAboutDialog
 from .theme import (
     ThemeTokens,
@@ -104,45 +102,24 @@ class SeriesMuxWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # 1. Top Toolbar
+        # 1. Slim App Header Bar (app name, subtle summary, theme toggle, Help)
         top_bar = QFrame()
         top_bar.setObjectName("TopBar")
         top_layout = QHBoxLayout(top_bar)
-        top_layout.setContentsMargins(16, 10, 14, 10)
+        top_layout.setContentsMargins(16, 7, 14, 7)
         top_layout.setSpacing(8)
 
         title_lbl = QLabel("SeriesMux")
         title_lbl.setObjectName("AppTitle")
         top_layout.addWidget(title_lbl)
 
-        self.summary_lbl = QLabel("Ready")
+        self.summary_lbl = QLabel("Movies & TV Series")
         self.summary_lbl.setObjectName("SubtleSummary")
         top_layout.addWidget(self.summary_lbl)
         top_layout.addStretch(1)
 
-        self.add_folder_btn = QPushButton("+ Folder")
-        self.add_folder_btn.setToolTip("Add a movie folder or TV season folder")
-        self.add_folder_btn.clicked.connect(self._browse_add_folder)
-        top_layout.addWidget(self.add_folder_btn)
-
-        self.add_files_btn = QPushButton("+ Files")
-        self.add_files_btn.setToolTip("Add video, audio, or subtitle files from any folder")
-        self.add_files_btn.clicked.connect(self._browse_add_files)
-        top_layout.addWidget(self.add_files_btn)
-
-        self.clear_btn = QPushButton("Clear")
-        self.clear_btn.setObjectName("GhostBtn")
-        self.clear_btn.setToolTip("Clear current project")
-        self.clear_btn.clicked.connect(self._clear_project)
-        top_layout.addWidget(self.clear_btn)
-
-        vdiv = QFrame()
-        vdiv.setObjectName("VDivider")
-        top_layout.addWidget(vdiv)
-
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("ToolBtn")
-        self.theme_btn.setToolTip("Switch between Light and Dark theme")
         self.theme_btn.clicked.connect(self._toggle_theme)
         top_layout.addWidget(self.theme_btn)
 
@@ -154,60 +131,53 @@ class SeriesMuxWindow(QMainWindow):
 
         root.addWidget(top_bar)
 
-        # 2. Contextual Metadata & Output Strip
-        meta_strip = QFrame()
-        meta_strip.setObjectName("MetaStrip")
-        meta_layout = QHBoxLayout(meta_strip)
-        meta_layout.setContentsMargins(16, 8, 16, 8)
-        meta_layout.setSpacing(10)
+        # 2. Workspace Action Strip (+ Folder, + Files, Clear, and contextual Series/Season fields)
+        action_strip = QFrame()
+        action_strip.setObjectName("ActionStrip")
+        action_layout = QHBoxLayout(action_strip)
+        action_layout.setContentsMargins(16, 7, 16, 7)
+        action_layout.setSpacing(8)
+
+        self.add_folder_btn = QPushButton("+ Folder")
+        self.add_folder_btn.setToolTip("Add a movie folder or TV season folder")
+        self.add_folder_btn.clicked.connect(self._browse_add_folder)
+        action_layout.addWidget(self.add_folder_btn)
+
+        self.add_files_btn = QPushButton("+ Files")
+        self.add_files_btn.setToolTip("Add video, audio, or subtitle files from any folder")
+        self.add_files_btn.clicked.connect(self._browse_add_files)
+        action_layout.addWidget(self.add_files_btn)
+
+        self.clear_btn = QPushButton("Clear")
+        self.clear_btn.setObjectName("GhostBtn")
+        self.clear_btn.setToolTip("Clear all loaded items")
+        self.clear_btn.clicked.connect(self._clear_project)
+        action_layout.addWidget(self.clear_btn)
+
+        action_layout.addStretch(1)
 
         self.series_lbl = QLabel("Series:")
         self.series_lbl.setObjectName("SubtleSummary")
-        meta_layout.addWidget(self.series_lbl)
+        action_layout.addWidget(self.series_lbl)
 
         self.series_edit = QLineEdit(self.project.series_name)
         self.series_edit.setFixedWidth(185)
         self.series_edit.setPlaceholderText("e.g. Friends")
         self.series_edit.textChanged.connect(self._on_metadata_changed)
-        meta_layout.addWidget(self.series_edit)
+        action_layout.addWidget(self.series_edit)
 
         self.season_lbl = QLabel("Season:")
         self.season_lbl.setObjectName("SubtleSummary")
-        meta_layout.addWidget(self.season_lbl)
+        action_layout.addWidget(self.season_lbl)
 
         self.season_spin = QSpinBox()
         self.season_spin.setRange(0, 99)
         self.season_spin.setValue(self.project.season_num)
         self.season_spin.setFixedWidth(60)
         self.season_spin.valueChanged.connect(self._on_metadata_changed)
-        meta_layout.addWidget(self.season_spin)
+        action_layout.addWidget(self.season_spin)
 
-        out_lbl = QLabel("Output:")
-        out_lbl.setObjectName("SubtleSummary")
-        meta_layout.addWidget(out_lbl)
-
-        self.output_edit = QLineEdit()
-        self.output_edit.setReadOnly(True)
-        self.output_edit.setPlaceholderText("Auto-selected beside source video")
-        meta_layout.addWidget(self.output_edit, stretch=1)
-
-        self.browse_out_btn = QPushButton("Browse...")
-        self.browse_out_btn.clicked.connect(self._browse_output_dir)
-        meta_layout.addWidget(self.browse_out_btn)
-
-        self.open_out_btn = QPushButton("Open")
-        self.open_out_btn.setObjectName("GhostBtn")
-        self.open_out_btn.setToolTip("Open output folder")
-        self.open_out_btn.clicked.connect(self._open_output_dir)
-        meta_layout.addWidget(self.open_out_btn)
-
-        self.strip_meta_cb = QCheckBox("Strip Metadata")
-        self.strip_meta_cb.setChecked(True)
-        self.strip_meta_cb.setToolTip("Remove existing container tags and release ads")
-        self.strip_meta_cb.toggled.connect(self._on_strip_meta_toggled)
-        meta_layout.addWidget(self.strip_meta_cb)
-
-        root.addWidget(meta_strip)
+        root.addWidget(action_strip)
 
         # 3. Unified Center Workspace (EmptyDropZone or Single Scrollable Accordion List)
         workspace_wrap = QWidget()
@@ -240,12 +210,35 @@ class SeriesMuxWindow(QMainWindow):
         ws_layout.addWidget(self.workspace_stack, stretch=1)
         root.addWidget(workspace_wrap, stretch=1)
 
-        # 4. Compact Bottom Bar + Collapsible Activity Log Drawer
+        # 4. Compact Bottom Output & Action Bar + Collapsible Activity Log Drawer
         bottom_bar = QFrame()
         bottom_bar.setObjectName("BottomBar")
         bottom_layout = QVBoxLayout(bottom_bar)
         bottom_layout.setContentsMargins(16, 10, 16, 10)
         bottom_layout.setSpacing(8)
+
+        out_row = QHBoxLayout()
+        out_row.setSpacing(8)
+
+        out_lbl = QLabel("Output:")
+        out_lbl.setObjectName("SubtleSummary")
+        out_row.addWidget(out_lbl)
+
+        self.output_edit = QLineEdit()
+        self.output_edit.setReadOnly(True)
+        self.output_edit.setPlaceholderText("Auto-selected beside source video")
+        out_row.addWidget(self.output_edit, stretch=1)
+
+        self.browse_out_btn = QPushButton("Browse...")
+        self.browse_out_btn.clicked.connect(self._browse_output_dir)
+        out_row.addWidget(self.browse_out_btn)
+
+        self.open_out_btn = QPushButton("Open Folder")
+        self.open_out_btn.setToolTip("Open output folder in file manager")
+        self.open_out_btn.clicked.connect(self._open_output_dir)
+        out_row.addWidget(self.open_out_btn)
+
+        bottom_layout.addLayout(out_row)
 
         ctrl_row = QHBoxLayout()
         ctrl_row.setSpacing(8)
@@ -511,7 +504,6 @@ class SeriesMuxWindow(QMainWindow):
         for warning in report.warnings:
             self._log(f"[!] {warning}")
 
-        # Auto-expand when loading a single movie/episode for instant zero-click track control
         if not had_items_before and len(self.project.episodes) == 1:
             only_key = next(iter(self.project.episodes))
             self._expanded_items = {only_key}
@@ -652,7 +644,8 @@ class SeriesMuxWindow(QMainWindow):
             self._sync_metadata_inputs()
             self._refresh_ui()
 
-    def _move_slot_by_id(self, kind: MediaKind, source_id: str, target_id: str) -> None:
+    # Global (Season Master) slot handlers
+    def _move_slot_global(self, kind: MediaKind, source_id: str, target_id: str) -> None:
         if self._is_busy():
             return
         self.project.move_slot_by_id(kind, source_id, target_id)
@@ -664,37 +657,50 @@ class SeriesMuxWindow(QMainWindow):
         if self.project.set_slot_enabled_all(slot_id, enabled):
             self._refresh_ui()
 
+    def _rename_slot_global(self, slot_id: str, new_title: str) -> None:
+        if self.project.set_slot_title_all(slot_id, new_title):
+            if self.project.show_season_master:
+                self._refresh_item_cards_only()
+
+    def _change_slot_lang_global(self, slot_id: str, new_lang: str) -> None:
+        normalized = self.project.set_slot_lang_all(slot_id, new_lang)
+        if normalized is None:
+            return
+        if self._master_card is not None:
+            self._master_card.update_slot_lang_field(slot_id, normalized)
+        if self.project.show_season_master:
+            self._refresh_item_cards_only()
+
+    def _remove_slot_global(self, slot_id: str) -> None:
+        if self._is_busy():
+            return
+        if self.project.remove_slot(slot_id):
+            self._refresh_ui()
+
+    # Per-item (Movie or single-episode) independent handlers
+    def _move_item_slot(self, item_key: int, kind: MediaKind, source_id: str, target_id: str) -> None:
+        if self._is_busy():
+            return
+        self.project.move_item_slot_by_id(item_key, kind, source_id, target_id)
+        self._refresh_ui()
+
     def _toggle_item_slot(self, item_key: int, slot_id: str, enabled: bool) -> None:
         if self._is_busy():
             return
         if self.project.set_item_slot_enabled(item_key, slot_id, enabled):
             self._refresh_ui()
 
-    def _rename_slot(self, slot_id: str, new_title: str) -> None:
-        slot = self.project.get_slot(slot_id)
-        if slot is not None and new_title and slot.title != new_title:
-            slot.title = new_title
-            if self.project.show_season_master:
-                self._refresh_item_cards_only()
+    def _rename_item_slot(self, item_key: int, slot_id: str, new_title: str) -> None:
+        self.project.set_item_slot_title(item_key, slot_id, new_title)
 
-    def _change_slot_lang(self, slot_id: str, new_lang: str) -> None:
-        slot = self.project.get_slot(slot_id)
-        if slot is None or not new_lang:
+    def _change_item_slot_lang(self, item_key: int, slot_id: str, new_lang: str) -> None:
+        normalized = self.project.set_item_slot_lang(item_key, slot_id, new_lang)
+        if normalized is None:
             return
-        normalized = normalize_lang_code(new_lang, fallback="und")
-        slot.language = normalized
-        if self._master_card is not None:
-            self._master_card.update_slot_lang_field(slot_id, normalized)
         for card in self._item_cards:
-            card.update_slot_lang_field(slot_id, normalized)
-        if self.project.show_season_master:
-            self._refresh_item_cards_only()
-
-    def _remove_slot(self, slot_id: str) -> None:
-        if self._is_busy():
-            return
-        if self.project.remove_slot(slot_id):
-            self._refresh_ui()
+            if card.episode_num == item_key:
+                card.update_slot_lang_field(slot_id, normalized)
+                break
 
     def _toggle_master_expand(self, expanded: bool) -> None:
         self._master_expanded = expanded
@@ -711,38 +717,6 @@ class SeriesMuxWindow(QMainWindow):
         self.project.series_name = self.series_edit.text().strip() or "Series"
         self.project.season_num = self.season_spin.value()
         self._meta_timer.start()
-
-    def _refresh_item_cards_only(self) -> None:
-        """Rebuild MediaItemCards without touching SeasonMasterCard (preserves keyboard focus)."""
-        if not self.project.episodes:
-            return
-        vbar = self.scroll_area.verticalScrollBar()
-        saved_scroll = vbar.value()
-
-        for old_card in self._item_cards:
-            self.cards_layout.removeWidget(old_card)
-            old_card.deleteLater()
-        self._item_cards.clear()
-
-        # Remove trailing stretch before re-appending cards
-        if self.cards_layout.count() > 0:
-            last_item = self.cards_layout.itemAt(self.cards_layout.count() - 1)
-            if last_item is not None and last_item.widget() is None:
-                self.cards_layout.takeAt(self.cards_layout.count() - 1)
-
-        rows = self.project.get_match_preview()
-        slots_by_id = {s.slot_id: s for s in (*self.project.audio_slots, *self.project.subtitle_slots)}
-        inline_full = not self.project.show_season_master
-
-        for row in rows:
-            card = self._create_item_card(row, slots_by_id, inline_full)
-            self.cards_layout.addWidget(card)
-            self._item_cards.append(card)
-        self.cards_layout.addStretch(1)
-        QTimer.singleShot(0, lambda pos=saved_scroll: vbar.setValue(pos))
-
-    def _on_strip_meta_toggled(self, checked: bool) -> None:
-        self.project.strip_global_metadata = checked
 
     # ------------------------------------------------------------------
     # Unified UI Rendering (Scroll-Preserving)
@@ -772,13 +746,41 @@ class SeriesMuxWindow(QMainWindow):
         card.attach_dialog_requested.connect(self._attach_file_dialog)
         card.detach_requested.connect(self._detach_item_file)
         card.item_slot_toggled.connect(self._toggle_item_slot)
-        card.slot_moved.connect(self._move_slot_by_id)
-        card.slot_title_changed.connect(self._rename_slot)
-        card.slot_lang_changed.connect(self._change_slot_lang)
+        card.item_slot_moved.connect(self._move_item_slot)
+        card.item_slot_title_changed.connect(self._rename_item_slot)
+        card.item_slot_lang_changed.connect(self._change_item_slot_lang)
         card.rename_requested.connect(self._rename_item_dialog)
         card.renumber_requested.connect(self._renumber_item_dialog)
         card.remove_requested.connect(self._remove_item)
         return card
+
+    def _refresh_item_cards_only(self) -> None:
+        """Rebuild MediaItemCards without touching SeasonMasterCard (preserves keyboard focus)."""
+        if not self.project.episodes:
+            return
+        vbar = self.scroll_area.verticalScrollBar()
+        saved_scroll = vbar.value()
+
+        for old_card in self._item_cards:
+            self.cards_layout.removeWidget(old_card)
+            old_card.deleteLater()
+        self._item_cards.clear()
+
+        if self.cards_layout.count() > 0:
+            last_item = self.cards_layout.itemAt(self.cards_layout.count() - 1)
+            if last_item is not None and last_item.widget() is None:
+                self.cards_layout.takeAt(self.cards_layout.count() - 1)
+
+        rows = self.project.get_match_preview()
+        slots_by_id = {s.slot_id: s for s in (*self.project.audio_slots, *self.project.subtitle_slots)}
+        inline_full = not self.project.show_season_master
+
+        for row in rows:
+            card = self._create_item_card(row, slots_by_id, inline_full)
+            self.cards_layout.addWidget(card)
+            self._item_cards.append(card)
+        self.cards_layout.addStretch(1)
+        QTimer.singleShot(0, lambda pos=saved_scroll: vbar.setValue(pos))
 
     def _refresh_ui(self) -> None:
         vbar = self.scroll_area.verticalScrollBar()
@@ -794,7 +796,6 @@ class SeriesMuxWindow(QMainWindow):
         self.clear_btn.setEnabled(item_count > 0 and not self._is_busy())
         self.open_out_btn.setEnabled(self.project.output_dir is not None)
 
-        # Clear existing accordion cards cleanly
         self._master_card = None
         self._item_cards.clear()
         while self.cards_layout.count():
@@ -820,11 +821,11 @@ class SeriesMuxWindow(QMainWindow):
                 master.add_track_folder_requested.connect(self._browse_add_track_folder)
                 master.add_track_files_requested.connect(self._browse_add_track_files)
                 master.paths_dropped.connect(self._handle_added_paths)
-                master.slot_moved.connect(self._move_slot_by_id)
+                master.slot_moved.connect(self._move_slot_global)
                 master.slot_toggled.connect(self._toggle_slot_all)
-                master.slot_title_changed.connect(self._rename_slot)
-                master.slot_lang_changed.connect(self._change_slot_lang)
-                master.slot_removed.connect(self._remove_slot)
+                master.slot_title_changed.connect(self._rename_slot_global)
+                master.slot_lang_changed.connect(self._change_slot_lang_global)
+                master.slot_removed.connect(self._remove_slot_global)
                 self.cards_layout.addWidget(master)
                 self._master_card = master
 
@@ -836,7 +837,6 @@ class SeriesMuxWindow(QMainWindow):
 
         self.cards_layout.addStretch(1)
 
-        # Update top summary and Start button
         missing_items = sum(1 for r in rows if r.has_missing_tracks)
         if self._missing_binaries and item_count == 0:
             self.summary_lbl.setText(f"Missing: {', '.join(self._missing_binaries)}")
@@ -880,7 +880,6 @@ class SeriesMuxWindow(QMainWindow):
             self.series_edit,
             self.season_spin,
             self.browse_out_btn,
-            self.strip_meta_cb,
             self.cards_container,
         ):
             w.setEnabled(not busy)

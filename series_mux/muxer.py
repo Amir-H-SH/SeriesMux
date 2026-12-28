@@ -28,11 +28,13 @@ LogCallback = Callable[[str], None]
 ProgressCallback = Callable[[int, int, int], None]
 
 
-def resolve_slot_language(slot: TrackSlot) -> str:
-    """Resolve the final ISO 639-2 language code from the slot's language or VLC title."""
-    if slot.language and slot.language != "und":
-        return normalize_lang_code(slot.language)
-    inferred, _ = guess_language_from_hint(slot.title, fallback="und")
+def resolve_slot_language(slot: TrackSlot, episode: EpisodeItem | None = None) -> str:
+    """Resolve the final ISO 639-2 language code from per-item override, slot language, or title."""
+    lang = episode.effective_slot_language(slot) if episode is not None else slot.language
+    title = episode.effective_slot_title(slot) if episode is not None else slot.title
+    if lang and lang != "und":
+        return normalize_lang_code(lang)
+    inferred, _ = guess_language_from_hint(title, fallback="und")
     return inferred
 
 
@@ -70,8 +72,11 @@ def build_ffmpeg_command(
     ext_audio_inputs: dict[str, int] = {}
     ext_sub_inputs: dict[str, int] = {}
 
-    enabled_audios = [s for s in audio_slots if episode.is_slot_enabled(s)]
-    enabled_subs = [s for s in subtitle_slots if episode.is_slot_enabled(s)]
+    ordered_audios = episode.ordered_slots(MediaKind.AUDIO, audio_slots)
+    ordered_subs = episode.ordered_slots(MediaKind.SUBTITLE, subtitle_slots)
+
+    enabled_audios = [s for s in ordered_audios if episode.is_slot_enabled(s)]
+    enabled_subs = [s for s in ordered_subs if episode.is_slot_enabled(s)]
 
     for slot in enabled_audios:
         if slot.origin == TrackOrigin.EXTERNAL and episode.episode_num in slot.episode_files:
@@ -93,8 +98,8 @@ def build_ffmpeg_command(
 
     mapped_audio_count = 0
     for slot in enabled_audios:
-        lang = resolve_slot_language(slot)
-        title = slot.title.strip() or f"Audio {mapped_audio_count + 1}"
+        lang = resolve_slot_language(slot, episode)
+        title = episode.effective_slot_title(slot).strip() or f"Audio {mapped_audio_count + 1}"
 
         if slot.origin == TrackOrigin.INTERNAL and slot.internal_stream_index is not None:
             if episode.probed and not episode.has_internal_stream(
@@ -121,8 +126,8 @@ def build_ffmpeg_command(
 
     mapped_sub_count = 0
     for slot in enabled_subs:
-        lang = resolve_slot_language(slot)
-        title = slot.title.strip() or f"Subtitle {mapped_sub_count + 1}"
+        lang = resolve_slot_language(slot, episode)
+        title = episode.effective_slot_title(slot).strip() or f"Subtitle {mapped_sub_count + 1}"
         sub_codec = "copy"
 
         if slot.origin == TrackOrigin.INTERNAL and slot.internal_stream_index is not None:
@@ -234,7 +239,7 @@ class BatchMuxRunner:
             tmp_dir = Path(tmp_dir_str)
             prepared_subs: dict[str, Path] = {}
 
-            for slot in config.subtitle_slots:
+            for slot in episode.ordered_slots(MediaKind.SUBTITLE, config.subtitle_slots):
                 if not episode.is_slot_enabled(slot) or slot.origin != TrackOrigin.EXTERNAL:
                     continue
                 src_sub = slot.episode_files.get(episode.episode_num)

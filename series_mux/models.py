@@ -99,7 +99,7 @@ class TrackSlot:
 
 @dataclass
 class EpisodeItem:
-    """Represents a single video item (TV series episode or standalone movie) and its streams."""
+    """Represents a single video item (TV series episode or standalone movie) and its overrides."""
 
     episode_num: int
     video_path: Path
@@ -110,6 +110,10 @@ class EpisodeItem:
     custom_stem: str | None = None
     disabled_slot_ids: set[str] = field(default_factory=set)
     enabled_slot_ids: set[str] = field(default_factory=set)
+    audio_order: list[str] | None = None
+    subtitle_order: list[str] | None = None
+    title_overrides: dict[str, str] = field(default_factory=dict)
+    lang_overrides: dict[str, str] = field(default_factory=dict)
 
     def has_internal_stream(self, kind: MediaKind, stream_index: int) -> bool:
         """Check whether this video contains the given internal stream index."""
@@ -136,6 +140,25 @@ class EpisodeItem:
         return (slot.slot_id in self.disabled_slot_ids and slot.enabled) or (
             slot.slot_id in self.enabled_slot_ids and not slot.enabled
         )
+
+    def ordered_slots(self, kind: MediaKind, global_slots: list[TrackSlot]) -> list[TrackSlot]:
+        """Return `global_slots` ordered according to this item's independent order if set."""
+        custom = self.audio_order if kind == MediaKind.AUDIO else self.subtitle_order
+        if not custom:
+            return list(global_slots)
+        by_id = {s.slot_id: s for s in global_slots}
+        ordered = [by_id[sid] for sid in custom if sid in by_id]
+        seen = {s.slot_id for s in ordered}
+        ordered.extend(s for s in global_slots if s.slot_id not in seen)
+        return ordered
+
+    def effective_slot_title(self, slot: TrackSlot) -> str:
+        """Return this item's custom title override for `slot`, or the slot's default title."""
+        return self.title_overrides.get(slot.slot_id, slot.title)
+
+    def effective_slot_language(self, slot: TrackSlot) -> str:
+        """Return this item's custom language override for `slot`, or the slot's default language."""
+        return self.lang_overrides.get(slot.slot_id, slot.language)
 
 
 # Semantic alias for callers referring to both movies and episodes

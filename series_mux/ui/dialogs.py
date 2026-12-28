@@ -71,7 +71,7 @@ class HelpAboutDialog(QDialog):
           <h3 style="margin:0 0 6px 0; font-size:14px;">3. Track Order, Defaults &amp; Per-Episode Overrides</h3>
           <ul style="margin:0 0 12px 0; padding-left:18px; color:{t.text_secondary};">
             <li>The <b>first checked Audio</b> and <b>first checked Subtitle</b> are marked as <b>Default</b> in VLC and media players.</li>
-            <li>In <b>Movie mode</b>, expand the movie card to reorder tracks (drag <code>⋮⋮</code> or click <code>▲/▼</code>), edit VLC titles/languages, or toggle streams.</li>
+            <li>In <b>Movie mode</b>, each movie has independent track ordering, titles, languages, and toggles — expand any movie card to drag <code>⋮⋮</code> or click <code>▲/▼</code> without affecting other movies.</li>
             <li>In <b>Series mode</b>, use the top <b>All Episodes (Season Defaults)</b> row to configure order and labels for the whole season, or expand any single episode to attach/detach files or override its checkboxes individually.</li>
           </ul>
 

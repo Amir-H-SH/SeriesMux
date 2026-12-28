@@ -59,14 +59,35 @@ def _refresh_widget_style(widget: QWidget) -> None:
     widget.style().polish(widget)
 
 
-class _DragHandleLabel(QLabel):
-    """Subtle grip handle initiating a slot-reorder QDrag without blocking text inputs."""
+def _parse_slot_drag(mime: QMimeData, expected_owner: str) -> tuple[MediaKind, str] | None:
+    """Parse owner-scoped slot drag payload, returning `(MediaKind, slot_id)` if it belongs here."""
+    if not mime.hasFormat(_SLOT_MIME_TYPE):
+        return None
+    payload = bytes(mime.data(_SLOT_MIME_TYPE)).decode("utf-8", errors="ignore")
+    parts = payload.split("|", 2)
+    if len(parts) != 3 or parts[0] != expected_owner:
+        return None
+    try:
+        return MediaKind(parts[1]), parts[2]
+    except ValueError:
+        return None
 
-    def __init__(self, kind: MediaKind, slot_id: str, parent: QWidget | None = None) -> None:
+
+class _DragHandleLabel(QLabel):
+    """Subtle grip handle initiating an owner-scoped slot-reorder QDrag."""
+
+    def __init__(
+        self,
+        owner_id: str,
+        kind: MediaKind,
+        slot_id: str,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__("⋮⋮", parent)
         self.setObjectName("DragHandle")
         self.setToolTip("Drag to reorder track")
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self._owner_id = owner_id
         self._kind = kind
         self._slot_id = slot_id
         self._press_pos: QPoint | None = None
@@ -83,7 +104,7 @@ class _DragHandleLabel(QLabel):
             return
         drag = QDrag(self)
         mime = QMimeData()
-        mime.setData(_SLOT_MIME_TYPE, f"{self._kind.value}:{self._slot_id}".encode())
+        mime.setData(_SLOT_MIME_TYPE, f"{self._owner_id}|{self._kind.value}|{self._slot_id}".encode())
         drag.setMimeData(mime)
         drag.exec(Qt.DropAction.MoveAction)
         self._press_pos = None
@@ -139,7 +160,7 @@ class EmptyDropZone(QFrame):
         layout.addWidget(title)
 
         sub = QLabel(
-            "Works automatically for single movies and full TV seasons.\n"
+            "Works automatically for single movies, multiple movies, and full TV seasons.\n"
             "Sidecar subtitles (.srt, .ass, .vtt) and audio dubs (.mka, .mp3, .aac) are matched automatically."
         )
         sub.setObjectName("SubtleSummary")
@@ -206,6 +227,9 @@ class MasterTrackRowWidget(QFrame):
         description_text: str,
         is_default: bool,
         enabled: bool,
+        title_text: str | None = None,
+        lang_text: str | None = None,
+        owner_id: str = "master",
         allow_remove: bool = True,
         parent: QWidget | None = None,
     ) -> None:
@@ -219,7 +243,7 @@ class MasterTrackRowWidget(QFrame):
         layout.setContentsMargins(6, 5, 6, 5)
         layout.setSpacing(6)
 
-        handle = _DragHandleLabel(slot.kind, slot.slot_id, self)
+        handle = _DragHandleLabel(owner_id, slot.kind, slot.slot_id, self)
         layout.addWidget(handle)
 
         up_btn = QPushButton("▲")
@@ -260,7 +284,7 @@ class MasterTrackRowWidget(QFrame):
         desc.setToolTip(description_text)
         layout.addWidget(desc, stretch=1)
 
-        self.title_edit = QLineEdit(slot.title)
+        self.title_edit = QLineEdit(slot.title if title_text is None else title_text)
         self.title_edit.setPlaceholderText("Track title")
         self.title_edit.setToolTip("Display title in VLC / media players")
         self.title_edit.setFixedWidth(130)
@@ -269,7 +293,7 @@ class MasterTrackRowWidget(QFrame):
         )
         layout.addWidget(self.title_edit)
 
-        self.lang_edit = QLineEdit(slot.language)
+        self.lang_edit = QLineEdit(slot.language if lang_text is None else lang_text)
         self.lang_edit.setPlaceholderText("eng")
         self.lang_edit.setToolTip("ISO 639-2 language code (e.g. eng, fas, fra)")
         self.lang_edit.setMaxLength(8)
@@ -554,7 +578,7 @@ class SeasonMasterCard(QFrame):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         mime = event.mimeData()
-        if mime.hasFormat(_SLOT_MIME_TYPE) or extract_local_paths(mime):
+        if _parse_slot_drag(mime, "master") is not None or extract_local_paths(mime):
             self._set_drag_highlight(True)
             event.acceptProposedAction()
         else:
@@ -562,7 +586,7 @@ class SeasonMasterCard(QFrame):
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
         mime = event.mimeData()
-        if mime.hasFormat(_SLOT_MIME_TYPE) or mime.hasUrls():
+        if _parse_slot_drag(mime, "master") is not None or mime.hasUrls():
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -574,21 +598,14 @@ class SeasonMasterCard(QFrame):
     def dropEvent(self, event: QDropEvent) -> None:
         self._set_drag_highlight(False)
         mime = event.mimeData()
-        if mime.hasFormat(_SLOT_MIME_TYPE):
-            payload = bytes(mime.data(_SLOT_MIME_TYPE)).decode("utf-8", errors="ignore")
-            parts = payload.split(":", 1)
-            if len(parts) == 2:
-                try:
-                    kind = MediaKind(parts[0])
-                except ValueError:
-                    event.ignore()
-                    return
-                source_id = parts[1]
-                target_id = self._find_drop_target_slot_id(kind, event.position().toPoint())
-                if target_id and target_id != source_id:
-                    self.slot_moved.emit(kind, source_id, target_id)
-                event.acceptProposedAction()
-                return
+        parsed = _parse_slot_drag(mime, "master")
+        if parsed is not None:
+            kind, source_id = parsed
+            target_id = self._find_drop_target_slot_id(kind, event.position().toPoint())
+            if target_id and target_id != source_id:
+                self.slot_moved.emit(kind, source_id, target_id)
+            event.acceptProposedAction()
+            return
 
         paths = extract_local_paths(mime)
         if paths:
@@ -619,9 +636,9 @@ class MediaItemCard(QFrame):
     attach_dialog_requested = Signal(int, object, object)  # (ep_num, MediaKind | None, slot_id | None)
     detach_requested = Signal(int, str)
     item_slot_toggled = Signal(int, str, bool)
-    slot_moved = Signal(object, str, str)  # (MediaKind, source_slot_id, target_slot_id)
-    slot_title_changed = Signal(str, str)
-    slot_lang_changed = Signal(str, str)
+    item_slot_moved = Signal(int, object, str, str)  # (ep_num, MediaKind, source_slot_id, target_slot_id)
+    item_slot_title_changed = Signal(int, str, str)  # (ep_num, slot_id, new_title)
+    item_slot_lang_changed = Signal(int, str, str)  # (ep_num, slot_id, new_lang)
     rename_requested = Signal(int)
     renumber_requested = Signal(int)
     remove_requested = Signal(int)
@@ -743,7 +760,7 @@ class MediaItemCard(QFrame):
         row: EpisodeMatchRow,
         slots_by_id: dict[str, TrackSlot],
     ) -> None:
-        """Full reorder/title/lang controls inside the card (Movie mode or 1-episode project)."""
+        """Independent reorder/title/lang controls inside the card (Movie mode or 1-episode project)."""
         for kind, heading, cells in (
             (MediaKind.AUDIO, "AUDIO", row.audio_cells),
             (MediaKind.SUBTITLE, "SUBTITLES", row.subtitle_cells),
@@ -776,14 +793,21 @@ class MediaItemCard(QFrame):
                     description_text=desc,
                     is_default=(cell.slot_id == first_active_id),
                     enabled=cell.item_enabled,
+                    title_text=cell.slot_title,
+                    lang_text=cell.language,
+                    owner_id=f"item_{self.episode_num}",
                     allow_remove=(cell.origin == TrackOrigin.EXTERNAL),
                     parent=self,
                 )
                 track_row.toggled.connect(
                     lambda sid, checked: self.item_slot_toggled.emit(self.episode_num, sid, checked)
                 )
-                track_row.title_changed.connect(self.slot_title_changed.emit)
-                track_row.lang_changed.connect(self.slot_lang_changed.emit)
+                track_row.title_changed.connect(
+                    lambda sid, text: self.item_slot_title_changed.emit(self.episode_num, sid, text)
+                )
+                track_row.lang_changed.connect(
+                    lambda sid, text: self.item_slot_lang_changed.emit(self.episode_num, sid, text)
+                )
                 track_row.move_up_clicked.connect(
                     lambda sid, k=kind: self._emit_step_move(k, sid, -1)
                 )
@@ -912,7 +936,7 @@ class MediaItemCard(QFrame):
         idx = ids.index(slot_id)
         target_idx = idx + delta
         if 0 <= target_idx < len(ids):
-            self.slot_moved.emit(kind, slot_id, ids[target_idx])
+            self.item_slot_moved.emit(self.episode_num, kind, slot_id, ids[target_idx])
 
     def _set_drag_highlight(self, active: bool) -> None:
         if self.property("dragActive") != active:
@@ -921,7 +945,8 @@ class MediaItemCard(QFrame):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         mime = event.mimeData()
-        if self._inline_full_controls and mime.hasFormat(_SLOT_MIME_TYPE):
+        owner_id = f"item_{self.episode_num}"
+        if self._inline_full_controls and _parse_slot_drag(mime, owner_id) is not None:
             self._set_drag_highlight(True)
             event.acceptProposedAction()
             return
@@ -933,7 +958,8 @@ class MediaItemCard(QFrame):
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
         mime = event.mimeData()
-        if (self._inline_full_controls and mime.hasFormat(_SLOT_MIME_TYPE)) or mime.hasUrls():
+        owner_id = f"item_{self.episode_num}"
+        if (self._inline_full_controls and _parse_slot_drag(mime, owner_id) is not None) or mime.hasUrls():
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -945,21 +971,15 @@ class MediaItemCard(QFrame):
     def dropEvent(self, event: QDropEvent) -> None:
         self._set_drag_highlight(False)
         mime = event.mimeData()
-        if self._inline_full_controls and mime.hasFormat(_SLOT_MIME_TYPE):
-            payload = bytes(mime.data(_SLOT_MIME_TYPE)).decode("utf-8", errors="ignore")
-            parts = payload.split(":", 1)
-            if len(parts) == 2:
-                try:
-                    kind = MediaKind(parts[0])
-                except ValueError:
-                    event.ignore()
-                    return
-                source_id = parts[1]
-                target_id = self._find_drop_target_slot_id(kind, event.position().toPoint())
-                if target_id and target_id != source_id:
-                    self.slot_moved.emit(kind, source_id, target_id)
-                event.acceptProposedAction()
-                return
+        owner_id = f"item_{self.episode_num}"
+        parsed = _parse_slot_drag(mime, owner_id) if self._inline_full_controls else None
+        if parsed is not None:
+            kind, source_id = parsed
+            target_id = self._find_drop_target_slot_id(kind, event.position().toPoint())
+            if target_id and target_id != source_id:
+                self.item_slot_moved.emit(self.episode_num, kind, source_id, target_id)
+            event.acceptProposedAction()
+            return
 
         paths = extract_local_paths(mime)
         if not paths:

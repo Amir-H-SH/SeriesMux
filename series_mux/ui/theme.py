@@ -152,7 +152,7 @@ QFrame#TopBar {{
     border-bottom: 1px solid {t.border};
 }}
 
-QFrame#MetaStrip {{
+QFrame#ActionStrip {{
     background-color: {t.bg_window};
     border-bottom: 1px solid {t.border_subtle};
 }}
@@ -235,7 +235,7 @@ QFrame#TrackRow[disabledTrack="true"] {{
 }}
 
 QLabel#AppTitle {{
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
     letter-spacing: -0.2px;
     color: {t.text_primary};

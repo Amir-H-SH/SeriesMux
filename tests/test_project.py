@@ -21,6 +21,19 @@ def _fake_prober(_video_path: Path) -> tuple[list[InternalStreamInfo], list[Inte
     return audios, subs
 
 
+def _movie_specific_prober(video_path: Path) -> tuple[list[InternalStreamInfo], list[InternalStreamInfo]]:
+    if "Interstellar" in video_path.name:
+        audios = [
+            InternalStreamInfo(MediaKind.AUDIO, 0, 1, "aac", "fas", "Dub First"),
+            InternalStreamInfo(MediaKind.AUDIO, 1, 2, "aac", "eng", "Original Second"),
+        ]
+        subs = [
+            InternalStreamInfo(MediaKind.SUBTITLE, 0, 3, "subrip", "fas", "Internal FA"),
+        ]
+        return audios, subs
+    return _fake_prober(video_path)
+
+
 class TestSeriesProject(unittest.TestCase):
     def test_add_videos_from_multiple_directories_and_auto_sidecars(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -121,6 +134,81 @@ class TestSeriesProject(unittest.TestCase):
             self.assertEqual(len(inc_ext_subs), 2)
             self.assertEqual(len(int_ext_subs), 1)
 
+    def test_multiple_standalone_movies_have_fully_independent_track_order_and_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            m1 = root / "Inception.2010.1080p.mkv"
+            m2 = root / "Interstellar.2014.1080p.mkv"
+            s1_fa = root / "Inception.2010.fa.srt"
+            s1_en = root / "Inception.2010.en.srt"
+            s2_fa = root / "Interstellar.2014.fa.srt"
+            s2_en = root / "Interstellar.2014.en.srt"
+            for f in (m1, m2):
+                f.write_bytes(b"v")
+            s1_fa.write_text("1\n00:00:01,000 --> 00:00:02,000\nسلام فیلم اول\n", encoding="utf-8")
+            s1_en.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello movie one\n", encoding="utf-8")
+            s2_fa.write_text("1\n00:00:01,000 --> 00:00:02,000\nسلام فیلم دوم\n", encoding="utf-8")
+            s2_en.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello movie two\n", encoding="utf-8")
+
+            project = SeriesProject(prober=_movie_specific_prober)
+            project.add_paths([root])
+
+            rows_before = {r.output_filename: r for r in project.get_match_preview()}
+            inc = rows_before["Inception (2010).mkv"]
+            inter = rows_before["Interstellar (2014).mkv"]
+
+            # Each movie preserves its own probed internal stream language & title
+            self.assertEqual([c.language for c in inc.audio_cells], ["eng", "fas"])
+            self.assertEqual([c.language for c in inter.audio_cells], ["fas", "eng"])
+            self.assertEqual(inc.subtitle_cells[0].language, "und")
+            self.assertEqual(inter.subtitle_cells[0].language, "fas")
+
+            # External subtitle slots are NOT shared across separate movies
+            inc_ext_ids = {c.slot_id for c in inc.subtitle_cells if c.origin == TrackOrigin.EXTERNAL}
+            inter_ext_ids = {c.slot_id for c in inter.subtitle_cells if c.origin == TrackOrigin.EXTERNAL}
+            self.assertTrue(inc_ext_ids.isdisjoint(inter_ext_ids))
+
+            inter_sub_order_before = [c.slot_id for c in inter.subtitle_cells]
+            inter_audio_order_before = [c.slot_id for c in inter.audio_cells]
+
+            # Reorder subtitles & audios ONLY on Inception (top movie)
+            inc_last_sub = inc.subtitle_cells[-1].slot_id
+            inc_first_sub = inc.subtitle_cells[0].slot_id
+            project.move_item_slot_by_id(inc.episode_num, MediaKind.SUBTITLE, inc_last_sub, inc_first_sub)
+            project.move_item_slot_by_id(
+                inc.episode_num,
+                MediaKind.AUDIO,
+                inc.audio_cells[1].slot_id,
+                inc.audio_cells[0].slot_id,
+            )
+
+            # Rename internal audio, change internal language, and disable internal sub ONLY on Inception
+            project.set_item_slot_title(inc.episode_num, "int_a_0", "Inception Original")
+            project.set_item_slot_lang(inc.episode_num, "int_s_0", "fra")
+            project.set_item_slot_enabled(inc.episode_num, "int_s_0", False)
+
+            rows_after = {r.output_filename: r for r in project.get_match_preview()}
+            inc_after = rows_after["Inception (2010).mkv"]
+            inter_after = rows_after["Interstellar (2014).mkv"]
+
+            # Inception reflects every change
+            self.assertEqual(inc_after.subtitle_cells[0].slot_id, inc_last_sub)
+            self.assertEqual([c.slot_id for c in inc_after.audio_cells], ["int_a_1", "int_a_0"])
+            inc_a0 = next(c for c in inc_after.audio_cells if c.slot_id == "int_a_0")
+            self.assertEqual(inc_a0.slot_title, "Inception Original")
+            inc_s0 = next(c for c in inc_after.subtitle_cells if c.slot_id == "int_s_0")
+            self.assertEqual(inc_s0.language, "fra")
+            self.assertEqual(inc_s0.status, MatchStatus.DISABLED)
+
+            # Interstellar is 100% untouched
+            self.assertEqual([c.slot_id for c in inter_after.subtitle_cells], inter_sub_order_before)
+            self.assertEqual([c.slot_id for c in inter_after.audio_cells], inter_audio_order_before)
+            inter_a0 = next(c for c in inter_after.audio_cells if c.slot_id == "int_a_0")
+            self.assertEqual(inter_a0.slot_title, "Persian Dub")
+            inter_s0 = next(c for c in inter_after.subtitle_cells if c.slot_id == "int_s_0")
+            self.assertEqual(inter_s0.language, "fas")
+            self.assertEqual(inter_s0.status, MatchStatus.MATCHED)
+
     def test_per_episode_override_and_season_master_sync(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -133,7 +221,6 @@ class TestSeriesProject(unittest.TestCase):
             project.add_paths([v1, v2], auto_discover_sidecars=False)
             slot_id = project.audio_slots[1].slot_id
 
-            # Disable slot_id only on Episode 2
             project.set_item_slot_enabled(2, slot_id, False)
             rows = {r.episode_num: r for r in project.get_match_preview()}
             ep1_cell = next(c for c in rows[1].audio_cells if c.slot_id == slot_id)
@@ -143,7 +230,6 @@ class TestSeriesProject(unittest.TestCase):
             self.assertEqual(ep2_cell.status, MatchStatus.DISABLED)
             self.assertTrue(ep2_cell.is_override)
 
-            # Toggling Season Master clears per-episode overrides cleanly
             project.set_slot_enabled_all(slot_id, True)
             rows_after = {r.episode_num: r for r in project.get_match_preview()}
             ep2_after = next(c for c in rows_after[2].audio_cells if c.slot_id == slot_id)

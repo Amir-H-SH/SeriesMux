@@ -1,4 +1,4 @@
-"""Dynamic project state manager supporting movies, TV series, and per-item track overrides."""
+"""Dynamic project state manager supporting movies, TV series, and per-item track controls."""
 
 from __future__ import annotations
 
@@ -162,7 +162,6 @@ class SeriesProject:
                         self.output_dir = vpath.parent / "SeriesMux_Output"
                     self._metadata_initialized = True
             else:
-                # Standalone movie or single video (no episode number required)
                 existing_key = next(
                     (
                         k
@@ -196,38 +195,114 @@ class SeriesProject:
         if audio_files:
             grouped_audio = self._group_external_audio(sorted(set(audio_files)))
             for (lang, label, source_label), files in grouped_audio.items():
-                before_ids = {s.slot_id for s in self.audio_slots}
-                slot, unmatched = self.add_external_track_source(
-                    files,
+                self._ingest_grouped_external(
+                    files=files,
                     kind=MediaKind.AUDIO,
-                    title=label,
-                    language=lang,
+                    lang=lang,
+                    label=label,
                     source_label=source_label,
+                    report=report,
                 )
-                if slot:
-                    if slot.slot_id not in before_ids:
-                        report.created_slots.append(slot.slot_id)
-                    report.matched_external_count += len(files) - len(unmatched)
-                report.unmatched_external_files.extend(unmatched)
 
         if sub_files:
             grouped_subs = self._group_external_subtitles(sorted(set(sub_files)))
             for (lang, label, source_label), files in grouped_subs.items():
-                before_ids = {s.slot_id for s in self.subtitle_slots}
-                slot, unmatched = self.add_external_track_source(
-                    files,
+                self._ingest_grouped_external(
+                    files=files,
                     kind=MediaKind.SUBTITLE,
-                    title=label,
-                    language=lang,
+                    lang=lang,
+                    label=label,
                     source_label=source_label,
+                    report=report,
                 )
-                if slot:
-                    if slot.slot_id not in before_ids:
-                        report.created_slots.append(slot.slot_id)
-                    report.matched_external_count += len(files) - len(unmatched)
-                report.unmatched_external_files.extend(unmatched)
 
         return report
+
+    def _ingest_grouped_external(
+        self,
+        files: list[Path],
+        kind: MediaKind,
+        lang: str,
+        label: str,
+        source_label: str,
+        report: AddPathsReport,
+    ) -> None:
+        """Route external tracks cleanly: independent slots per movie, shared slots for series."""
+        standalone_files: list[tuple[int, Path]] = []
+        series_files: list[Path] = []
+        unmatched: list[Path] = []
+
+        for fpath in files:
+            key = self._match_external_file_key(fpath)
+            if key is not None and key in self.episodes and self.episodes[key].is_standalone:
+                standalone_files.append((key, fpath))
+            elif key is not None:
+                series_files.append(fpath)
+            else:
+                unmatched.append(fpath)
+
+        # Each standalone movie gets its own independent external TrackSlot
+        for movie_key, fpath in standalone_files:
+            slot = self._create_standalone_external_slot(
+                movie_key=movie_key,
+                fpath=fpath,
+                kind=kind,
+                title=label,
+                language=lang,
+                source_label=source_label,
+            )
+            report.created_slots.append(slot.slot_id)
+            report.matched_external_count += 1
+
+        if series_files:
+            slot_list = self._get_slot_list(kind)
+            before_ids = {s.slot_id for s in slot_list}
+            slot, extra_unmatched = self.add_external_track_source(
+                series_files,
+                kind=kind,
+                title=label,
+                language=lang,
+                source_label=source_label,
+            )
+            if slot:
+                if slot.slot_id not in before_ids:
+                    report.created_slots.append(slot.slot_id)
+                report.matched_external_count += len(series_files) - len(extra_unmatched)
+            unmatched.extend(extra_unmatched)
+
+        report.unmatched_external_files.extend(unmatched)
+
+    def _create_standalone_external_slot(
+        self,
+        movie_key: int,
+        fpath: Path,
+        kind: MediaKind,
+        title: str,
+        language: str,
+        source_label: str,
+    ) -> TrackSlot:
+        slot_list = self._get_slot_list(kind)
+        # Avoid duplicate slot if the exact same file is already attached to this movie
+        for existing in slot_list:
+            if (
+                existing.origin == TrackOrigin.EXTERNAL
+                and existing.episode_files.get(movie_key) == fpath
+            ):
+                return existing
+
+        prefix = "ext_a" if kind == MediaKind.AUDIO else "ext_s"
+        slot = TrackSlot(
+            slot_id=self._next_slot_id(prefix),
+            kind=kind,
+            origin=TrackOrigin.EXTERNAL,
+            title=title,
+            language=language,
+            enabled=True,
+            source_label=source_label,
+            episode_files={movie_key: fpath},
+        )
+        slot_list.append(slot)
+        return slot
 
     def _probe_item(self, item: EpisodeItem, report: AddPathsReport) -> None:
         try:
@@ -267,7 +342,6 @@ class SeriesProject:
             if best_score >= 0.45 and (best_score - second_score) >= 0.15:
                 return best_key
 
-            # Fall back to unique video residing in the exact same directory
             same_dir = [m for m in standalones if m.video_path.parent == fpath.parent]
             if len(same_dir) == 1:
                 return same_dir[0].episode_num
@@ -323,11 +397,19 @@ class SeriesProject:
             else:
                 unmatched.append(fpath)
 
+        targets_standalone = any(
+            k in self.episodes and self.episodes[k].is_standalone for k in episode_files
+        )
         slot_list = self._get_slot_list(kind)
-        if not force_new_slot and episode_files:
+        if not force_new_slot and not targets_standalone and episode_files:
             for existing in slot_list:
+                existing_has_standalone = any(
+                    k in self.episodes and self.episodes[k].is_standalone
+                    for k in existing.episode_files
+                )
                 if (
                     existing.origin == TrackOrigin.EXTERNAL
+                    and not existing_has_standalone
                     and existing.language == final_lang
                     and existing.episode_files.keys().isdisjoint(episode_files.keys())
                 ):
@@ -362,6 +444,7 @@ class SeriesProject:
         if episode_num not in self.episodes:
             raise KeyError(f"Item {episode_num} is not in the project.")
 
+        item = self.episodes[episode_num]
         p = Path(file_path).expanduser().resolve()
         kind = classify_media_path(p)
         if kind not in {MediaKind.AUDIO, MediaKind.SUBTITLE}:
@@ -376,26 +459,53 @@ class SeriesProject:
         else:
             lang, label = self._infer_external_metadata(p, kind)
             slot_list = self._get_slot_list(kind)
-            same_lang_slots = [
-                s for s in slot_list if s.origin == TrackOrigin.EXTERNAL and s.language == lang
-            ]
-            missing_slot = next((s for s in same_lang_slots if episode_num not in s.episode_files), None)
-            if missing_slot is not None:
-                target_slot = missing_slot
-            elif same_lang_slots and not self.episodes[episode_num].is_standalone:
-                target_slot = same_lang_slots[0]
-            else:
-                prefix = "ext_a" if kind == MediaKind.AUDIO else "ext_s"
-                target_slot = TrackSlot(
-                    slot_id=self._next_slot_id(prefix),
-                    kind=kind,
-                    origin=TrackOrigin.EXTERNAL,
-                    title=label,
-                    language=lang,
-                    enabled=True,
-                    source_label="Manual Drop",
+            if item.is_standalone:
+                # Standalone movies always get their own independent external slot (dedup exact file)
+                existing_same = next(
+                    (
+                        s
+                        for s in slot_list
+                        if s.origin == TrackOrigin.EXTERNAL and s.episode_files.get(episode_num) == p
+                    ),
+                    None,
                 )
-                slot_list.append(target_slot)
+                if existing_same is not None:
+                    target_slot = existing_same
+                else:
+                    prefix = "ext_a" if kind == MediaKind.AUDIO else "ext_s"
+                    target_slot = TrackSlot(
+                        slot_id=self._next_slot_id(prefix),
+                        kind=kind,
+                        origin=TrackOrigin.EXTERNAL,
+                        title=label,
+                        language=lang,
+                        enabled=True,
+                        source_label="Manual Drop",
+                    )
+                    slot_list.append(target_slot)
+            else:
+                same_lang_slots = [
+                    s for s in slot_list if s.origin == TrackOrigin.EXTERNAL and s.language == lang
+                ]
+                missing_slot = next(
+                    (s for s in same_lang_slots if episode_num not in s.episode_files), None
+                )
+                if missing_slot is not None:
+                    target_slot = missing_slot
+                elif same_lang_slots:
+                    target_slot = same_lang_slots[0]
+                else:
+                    prefix = "ext_a" if kind == MediaKind.AUDIO else "ext_s"
+                    target_slot = TrackSlot(
+                        slot_id=self._next_slot_id(prefix),
+                        kind=kind,
+                        origin=TrackOrigin.EXTERNAL,
+                        title=label,
+                        language=lang,
+                        enabled=True,
+                        source_label="Manual Drop",
+                    )
+                    slot_list.append(target_slot)
 
         target_slot.episode_files[episode_num] = p
         if p in target_slot.unmatched_files:
@@ -410,7 +520,6 @@ class SeriesProject:
             return False
         removed = slot.episode_files.pop(episode_num, None) is not None
         self._manual_attachments.discard((slot_id, episode_num))
-        # Clean up empty external slots in movie mode so detached tracks vanish cleanly
         if removed and not slot.episode_files and self.mode == ProjectMode.MOVIE:
             self.remove_slot(slot_id)
         return removed
@@ -450,8 +559,62 @@ class SeriesProject:
             item.enabled_slot_ids.discard(slot_id)
         return True
 
+    def set_slot_title_all(self, slot_id: str, new_title: str) -> bool:
+        """Rename a track slot globally across the season and clear per-item title overrides."""
+        slot = self.get_slot(slot_id)
+        cleaned = new_title.strip()
+        if slot is None or not cleaned:
+            return False
+        slot.title = cleaned
+        for item in self.episodes.values():
+            item.title_overrides.pop(slot_id, None)
+        return True
+
+    def set_item_slot_title(self, episode_num: int, slot_id: str, new_title: str) -> bool:
+        """Rename a track title for a specific movie/item without affecting other movies."""
+        item = self.episodes.get(episode_num)
+        slot = self.get_slot(slot_id)
+        cleaned = new_title.strip()
+        if item is None or slot is None or not cleaned:
+            return False
+        if len(self.episodes) <= 1 or (
+            slot.origin == TrackOrigin.EXTERNAL and set(slot.episode_files.keys()) == {episode_num}
+        ):
+            slot.title = cleaned
+            item.title_overrides.pop(slot_id, None)
+        else:
+            item.title_overrides[slot_id] = cleaned
+        return True
+
+    def set_slot_lang_all(self, slot_id: str, new_lang: str) -> str | None:
+        """Update a track slot's ISO 639-2 language globally across the season."""
+        slot = self.get_slot(slot_id)
+        if slot is None or not new_lang.strip():
+            return None
+        normalized = normalize_lang_code(new_lang, fallback="und")
+        slot.language = normalized
+        for item in self.episodes.values():
+            item.lang_overrides.pop(slot_id, None)
+        return normalized
+
+    def set_item_slot_lang(self, episode_num: int, slot_id: str, new_lang: str) -> str | None:
+        """Update a track's ISO 639-2 language for a specific movie/item independently."""
+        item = self.episodes.get(episode_num)
+        slot = self.get_slot(slot_id)
+        if item is None or slot is None or not new_lang.strip():
+            return None
+        normalized = normalize_lang_code(new_lang, fallback="und")
+        if len(self.episodes) <= 1 or (
+            slot.origin == TrackOrigin.EXTERNAL and set(slot.episode_files.keys()) == {episode_num}
+        ):
+            slot.language = normalized
+            item.lang_overrides.pop(slot_id, None)
+        else:
+            item.lang_overrides[slot_id] = normalized
+        return normalized
+
     def reorder_slot(self, kind: MediaKind, from_index: int, to_index: int) -> None:
-        """Move a track slot from `from_index` to `to_index`."""
+        """Move a track slot globally and reset per-episode order overrides for that kind."""
         slots = self._get_slot_list(kind)
         if not (0 <= from_index < len(slots) and 0 <= to_index < len(slots)):
             raise IndexError("Slot index out of range.")
@@ -459,14 +622,47 @@ class SeriesProject:
             return
         item = slots.pop(from_index)
         slots.insert(to_index, item)
+        for ep in self.episodes.values():
+            if not ep.is_standalone:
+                if kind == MediaKind.AUDIO:
+                    ep.audio_order = None
+                else:
+                    ep.subtitle_order = None
 
     def move_slot_by_id(self, kind: MediaKind, source_slot_id: str, target_slot_id: str) -> None:
-        """Move `source_slot_id` to the current position of `target_slot_id`."""
+        """Move `source_slot_id` to the current global position of `target_slot_id`."""
         slots = self._get_slot_list(kind)
         ids = [s.slot_id for s in slots]
         if source_slot_id not in ids or target_slot_id not in ids:
             return
         self.reorder_slot(kind, ids.index(source_slot_id), ids.index(target_slot_id))
+
+    def move_item_slot_by_id(
+        self,
+        episode_num: int,
+        kind: MediaKind,
+        source_slot_id: str,
+        target_slot_id: str,
+    ) -> None:
+        """Reorder tracks independently for a single movie/item without touching other movies."""
+        item = self.episodes.get(episode_num)
+        if item is None or source_slot_id == target_slot_id:
+            return
+
+        global_slots = self._get_slot_list(kind)
+        current_ordered = [s.slot_id for s in item.ordered_slots(kind, global_slots)]
+        if source_slot_id not in current_ordered or target_slot_id not in current_ordered:
+            return
+
+        src_idx = current_ordered.index(source_slot_id)
+        dst_idx = current_ordered.index(target_slot_id)
+        moved = current_ordered.pop(src_idx)
+        current_ordered.insert(dst_idx, moved)
+
+        if kind == MediaKind.AUDIO:
+            item.audio_order = current_ordered
+        else:
+            item.subtitle_order = current_ordered
 
     def remove_slot(self, slot_id: str) -> bool:
         """Delete an external track slot by ID (internal slots are disabled instead)."""
@@ -483,6 +679,12 @@ class SeriesProject:
                     for item in self.episodes.values():
                         item.disabled_slot_ids.discard(slot_id)
                         item.enabled_slot_ids.discard(slot_id)
+                        item.title_overrides.pop(slot_id, None)
+                        item.lang_overrides.pop(slot_id, None)
+                        if item.audio_order and slot_id in item.audio_order:
+                            item.audio_order = [s for s in item.audio_order if s != slot_id]
+                        if item.subtitle_order and slot_id in item.subtitle_order:
+                            item.subtitle_order = [s for s in item.subtitle_order if s != slot_id]
                     return True
         return False
 
@@ -494,6 +696,8 @@ class SeriesProject:
                 if slot.origin == TrackOrigin.EXTERNAL:
                     slot.episode_files.pop(episode_num, None)
                     self._manual_attachments.discard((slot.slot_id, episode_num))
+                    if not slot.episode_files and self.mode == ProjectMode.MOVIE:
+                        self.remove_slot(slot.slot_id)
             if not self.episodes:
                 self.audio_slots.clear()
                 self.subtitle_slots.clear()
@@ -559,19 +763,22 @@ class SeriesProject:
         standalone_idx = 0
 
         for ep in items:
+            ordered_audios = ep.ordered_slots(MediaKind.AUDIO, self.audio_slots)
+            ordered_subs = ep.ordered_slots(MediaKind.SUBTITLE, self.subtitle_slots)
+
             if ep.is_standalone:
                 standalone_idx += 1
                 stem = ep.custom_stem or format_movie_stem(ep.video_path)
                 badge = "Movie" if standalone_count == 1 else f"Movie {standalone_idx}"
-                audio_cells = self._evaluate_standalone_cells(ep, self.audio_slots)
-                sub_cells = self._evaluate_standalone_cells(ep, self.subtitle_slots)
+                audio_cells = self._evaluate_standalone_cells(ep, ordered_audios)
+                sub_cells = self._evaluate_standalone_cells(ep, ordered_subs)
             else:
                 stem = ep.custom_stem or format_episode_stem(
                     self.series_name, self.season_num, ep.episode_num
                 )
                 badge = f"E{ep.episode_num:02d}"
-                audio_cells = [self._evaluate_cell(ep, slot) for slot in self.audio_slots]
-                sub_cells = [self._evaluate_cell(ep, slot) for slot in self.subtitle_slots]
+                audio_cells = [self._evaluate_cell(ep, slot) for slot in ordered_audios]
+                sub_cells = [self._evaluate_cell(ep, slot) for slot in ordered_subs]
 
             rows.append(
                 EpisodeMatchRow(
@@ -619,6 +826,8 @@ class SeriesProject:
     def _evaluate_cell(self, ep: EpisodeItem, slot: TrackSlot) -> SlotMatchCell:
         item_enabled = ep.is_slot_enabled(slot)
         is_override = ep.has_slot_override(slot)
+        eff_title = ep.effective_slot_title(slot)
+        eff_lang = ep.effective_slot_language(slot)
 
         if slot.origin == TrackOrigin.INTERNAL:
             idx = slot.internal_stream_index or 0
@@ -631,11 +840,11 @@ class SeriesProject:
                 status = MatchStatus.MATCHED if present else MatchStatus.MISSING
             return SlotMatchCell(
                 slot_id=slot.slot_id,
-                slot_title=slot.title,
+                slot_title=eff_title,
                 kind=slot.kind,
                 origin=slot.origin,
                 status=status,
-                language=slot.language,
+                language=eff_lang,
                 codec=codec,
                 source_label=stream.format_summary() if stream else slot.source_label,
                 item_enabled=item_enabled,
@@ -650,65 +859,77 @@ class SeriesProject:
 
         return SlotMatchCell(
             slot_id=slot.slot_id,
-            slot_title=slot.title,
+            slot_title=eff_title,
             kind=slot.kind,
             origin=slot.origin,
             status=status,
             file_path=ext_path,
-            language=slot.language,
+            language=eff_lang,
             source_label=slot.source_label,
             item_enabled=item_enabled,
             is_override=is_override,
         )
 
     def _sync_internal_slots_from_episode(self, ep: EpisodeItem) -> None:
-        existing_audio_indices = {
-            s.internal_stream_index
+        existing_audio_by_idx = {
+            s.internal_stream_index: s
             for s in self.audio_slots
             if s.origin == TrackOrigin.INTERNAL and s.internal_stream_index is not None
         }
         for stream in ep.internal_audios:
-            if stream.stream_index in existing_audio_indices:
-                continue
             lang = stream.language if stream.language != "und" else "eng"
             title = self._default_internal_title(stream, lang)
-            self.audio_slots.append(
-                TrackSlot(
-                    slot_id=f"int_a_{stream.stream_index}",
-                    kind=MediaKind.AUDIO,
-                    origin=TrackOrigin.INTERNAL,
-                    title=title,
-                    language=lang,
-                    enabled=True,
-                    internal_stream_index=stream.stream_index,
-                    codec=stream.codec,
-                    source_label=stream.format_summary(),
-                )
+            if stream.stream_index in existing_audio_by_idx:
+                if ep.is_standalone:
+                    slot = existing_audio_by_idx[stream.stream_index]
+                    if title != slot.title:
+                        ep.title_overrides[slot.slot_id] = title
+                    if lang != slot.language:
+                        ep.lang_overrides[slot.slot_id] = lang
+                continue
+            new_slot = TrackSlot(
+                slot_id=f"int_a_{stream.stream_index}",
+                kind=MediaKind.AUDIO,
+                origin=TrackOrigin.INTERNAL,
+                title=title,
+                language=lang,
+                enabled=True,
+                internal_stream_index=stream.stream_index,
+                codec=stream.codec,
+                source_label=stream.format_summary(),
             )
+            self.audio_slots.append(new_slot)
+            existing_audio_by_idx[stream.stream_index] = new_slot
 
-        existing_sub_indices = {
-            s.internal_stream_index
+        existing_sub_by_idx = {
+            s.internal_stream_index: s
             for s in self.subtitle_slots
             if s.origin == TrackOrigin.INTERNAL and s.internal_stream_index is not None
         }
         for stream in ep.internal_subs:
-            if stream.stream_index in existing_sub_indices:
-                continue
             lang = stream.language if stream.language != "und" else "und"
             title = self._default_internal_title(stream, lang)
-            self.subtitle_slots.append(
-                TrackSlot(
-                    slot_id=f"int_s_{stream.stream_index}",
-                    kind=MediaKind.SUBTITLE,
-                    origin=TrackOrigin.INTERNAL,
-                    title=title,
-                    language=lang,
-                    enabled=True,
-                    internal_stream_index=stream.stream_index,
-                    codec=stream.codec,
-                    source_label=stream.format_summary(),
-                )
+            if stream.stream_index in existing_sub_by_idx:
+                if ep.is_standalone:
+                    slot = existing_sub_by_idx[stream.stream_index]
+                    if title != slot.title:
+                        ep.title_overrides[slot.slot_id] = title
+                    if lang != slot.language:
+                        ep.lang_overrides[slot.slot_id] = lang
+                continue
+            new_slot = TrackSlot(
+                slot_id=f"int_s_{stream.stream_index}",
+                kind=MediaKind.SUBTITLE,
+                origin=TrackOrigin.INTERNAL,
+                title=title,
+                language=lang,
+                enabled=True,
+                internal_stream_index=stream.stream_index,
+                codec=stream.codec,
+                source_label=stream.format_summary(),
             )
+            self.subtitle_slots.append(new_slot)
+            existing_sub_by_idx[stream.stream_index] = new_slot
 
     @staticmethod
     def _default_internal_title(stream: InternalStreamInfo, lang: str) -> str:

@@ -243,6 +243,82 @@ class TestMuxerEndToEnd(unittest.TestCase):
             self.assertEqual(subs[0]["tags"]["language"], "fas")
             self.assertEqual(subs[0]["tags"]["title"], "Persian")
 
+    def test_two_movies_in_same_folder_mux_with_independent_subtitle_orders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            movies_dir = root / "Movies"
+            movies_dir.mkdir()
+            out_dir = root / "Out"
+
+            m1 = movies_dir / "Inception.2010.1080p.mkv"
+            m2 = movies_dir / "Interstellar.2014.1080p.mkv"
+            for m in (m1, m2):
+                self._run_ffmpeg(
+                    [
+                        "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1",
+                        "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                        "-map", "0:v:0", "-map", "1:a:0",
+                        "-metadata:s:a:0", "language=eng",
+                        "-c:v", "libx264", "-t", "1",
+                        "-c:a", "aac",
+                        str(m),
+                    ]
+                )
+
+            (movies_dir / "Inception.2010.en.srt").write_text(
+                "1\n00:00:00,100 --> 00:00:00,900\nInception English\n", encoding="utf-8"
+            )
+            (movies_dir / "Inception.2010.fa.srt").write_text(
+                "1\n00:00:00,100 --> 00:00:00,900\nزیرنویس فارسی اول\n", encoding="utf-8"
+            )
+            (movies_dir / "Interstellar.2014.en.srt").write_text(
+                "1\n00:00:00,100 --> 00:00:00,900\nInterstellar English\n", encoding="utf-8"
+            )
+            (movies_dir / "Interstellar.2014.fa.srt").write_text(
+                "1\n00:00:00,100 --> 00:00:00,900\nزیرنویس فارسی دوم\n", encoding="utf-8"
+            )
+
+            project = SeriesProject(prober=probe_media_streams)
+            project.add_paths([movies_dir])
+            self.assertEqual(project.mode, ProjectMode.MOVIE)
+
+            rows = {r.output_filename: r for r in project.get_match_preview()}
+            inc = rows["Inception (2010).mkv"]
+            inter = rows["Interstellar (2014).mkv"]
+
+            # Put English first on Inception and Persian first on Interstellar
+            inc_en = next(c.slot_id for c in inc.subtitle_cells if c.language == "eng")
+            inc_fa = next(c.slot_id for c in inc.subtitle_cells if c.language == "fas")
+            if inc.subtitle_cells[0].slot_id != inc_en:
+                project.move_item_slot_by_id(inc.episode_num, MediaKind.SUBTITLE, inc_en, inc_fa)
+
+            inter_en = next(c.slot_id for c in inter.subtitle_cells if c.language == "eng")
+            inter_fa = next(c.slot_id for c in inter.subtitle_cells if c.language == "fas")
+            if inter.subtitle_cells[0].slot_id != inter_fa:
+                project.move_item_slot_by_id(inter.episode_num, MediaKind.SUBTITLE, inter_fa, inter_en)
+
+            project.set_item_slot_title(inc.episode_num, inc_en, "Inception EN")
+            project.set_item_slot_title(inter.episode_num, inter_fa, "Interstellar FA")
+
+            report = BatchMuxRunner().run(
+                project.sorted_episodes(),
+                project.build_mux_config(output_dir=out_dir),
+            )
+            self.assertEqual(report.succeeded_count, 2)
+            self.assertEqual(report.failed_count, 0)
+
+            inc_info = self._probe_full_json(out_dir / "Inception (2010).mkv")
+            inc_subs = [s for s in inc_info["streams"] if s["codec_type"] == "subtitle"]
+            self.assertEqual([s["tags"]["language"] for s in inc_subs], ["eng", "fas"])
+            self.assertEqual([s["tags"]["title"] for s in inc_subs], ["Inception EN", "Persian"])
+            self.assertEqual([s["disposition"]["default"] for s in inc_subs], [1, 0])
+
+            inter_info = self._probe_full_json(out_dir / "Interstellar (2014).mkv")
+            inter_subs = [s for s in inter_info["streams"] if s["codec_type"] == "subtitle"]
+            self.assertEqual([s["tags"]["language"] for s in inter_subs], ["fas", "eng"])
+            self.assertEqual([s["tags"]["title"] for s in inter_subs], ["Interstellar FA", "English"])
+            self.assertEqual([s["disposition"]["default"] for s in inter_subs], [1, 0])
+
     def test_mp4_with_mov_text_subtitle_muxes_cleanly_to_mkv(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
