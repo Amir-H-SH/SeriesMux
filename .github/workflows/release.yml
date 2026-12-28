@@ -168,6 +168,27 @@ jobs:
       contents: write
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract version release notes from CHANGELOG.md
+        run: |
+          python3 - << 'PY'
+          import os, re
+          from pathlib import Path
+
+          tag = os.environ.get("GITHUB_REF_NAME", "").strip()
+          changelog = Path("CHANGELOG.md")
+          notes = ""
+          if changelog.is_file() and tag:
+              text = changelog.read_text(encoding="utf-8")
+              pattern = rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+              match = re.search(pattern, text, flags=re.MULTILINE | re.DOTALL)
+              if match:
+                  notes = match.group(1).strip().rstrip("-").strip()
+          Path("release-notes.md").write_text(notes + ("\n" if notes else ""), encoding="utf-8")
+          PY
+
       - name: Download built Windows release artifact
         uses: actions/download-artifact@v4
         with:
@@ -177,6 +198,8 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
+          name: SeriesMux ${{ github.ref_name }}
+          body_path: release-notes.md
           generate_release_notes: true
           files: |
             release-assets/SeriesMux.exe

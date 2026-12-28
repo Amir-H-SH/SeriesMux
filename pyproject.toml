@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "series-mux"
-version = "1.0.0"
+version = "1.1.0"
 description = "Lossless MKV muxer and metadata cleaner for movies and TV series."
 readme = "README.md"
 license = { file = "LICENSE" }
