@@ -1,0 +1,141 @@
+name: CI & Release Build
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (Linux, Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Byte-compile check
+        run: python -m compileall -q main.py series_mux scripts tests
+
+      - name: Run unit and FFmpeg integration tests
+        run: python -W error -m unittest discover -s tests -v
+
+  build-windows:
+    name: Test & Build Windows EXE
+    needs: test
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Download static FFmpeg & FFprobe (Windows x64)
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          $zipPath = "ffmpeg-essentials.zip"
+          for ($i = 1; $i -le 3; $i++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $zipPath -TimeoutSec 120
+              break
+            } catch {
+              if ($i -eq 3) { throw }
+              Start-Sleep -Seconds 5
+            }
+          }
+          Expand-Archive -Path $zipPath -DestinationPath "ffmpeg-extract" -Force
+          New-Item -ItemType Directory -Path "build_tools" -Force | Out-Null
+          $ffmpeg = Get-ChildItem -Path "ffmpeg-extract" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          $ffprobe = Get-ChildItem -Path "ffmpeg-extract" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+          if (-not $ffmpeg -or -not $ffprobe) {
+            throw "Failed to locate ffmpeg.exe or ffprobe.exe in extracted archive."
+          }
+          Copy-Item $ffmpeg.FullName "build_tools/ffmpeg.exe"
+          Copy-Item $ffprobe.FullName "build_tools/ffprobe.exe"
+          $toolsDir = (Resolve-Path "build_tools").Path
+          "$toolsDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run full test suite on Windows
+        run: python -W error -m unittest discover -s tests -v
+
+      - name: Build standalone SeriesMux.exe
+        run: python scripts/build_exe.py --ffmpeg build_tools/ffmpeg.exe --ffprobe build_tools/ffprobe.exe
+
+      - name: Verify executable and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $exe = Get-Item "dist/SeriesMux.exe"
+          if ($exe.Length -lt 20MB) {
+            throw "SeriesMux.exe appears unexpectedly small ($($exe.Length) bytes)."
+          }
+          $actual = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          $recorded = (Get-Content "dist/SHA256SUMS.txt").Trim().Split(" ")[0].ToLower()
+          if ($actual -ne $recorded) {
+            throw "SHA256 mismatch: expected $recorded, got $actual"
+          }
+          Write-Host "Verified SeriesMux.exe ($([math]::Round($exe.Length / 1MB, 1)) MB), SHA256: $actual"
+
+      - name: Upload Windows executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SeriesMux-windows-x64
+          path: |
+            dist/SeriesMux.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built Windows release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: SeriesMux-windows-x64
+          path: release-assets
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/SeriesMux.exe
+            release-assets/SHA256SUMS.txt

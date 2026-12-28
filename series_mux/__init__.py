@@ -1,4 +1,4 @@
-"""SeriesMux: Cross-platform batch MKV muxer and metadata cleaner for TV series."""
+"""SeriesMux: Cross-platform lossless MKV muxer and metadata cleaner for movies and TV series."""
 
 from .media import (
     MediaProbeError,
@@ -15,22 +15,27 @@ from .models import (
     EpisodeMuxResult,
     InternalStreamInfo,
     MatchStatus,
+    MediaItem,
     MediaKind,
     MuxConfig,
+    ProjectMode,
     SlotMatchCell,
     TrackOrigin,
     TrackSlot,
 )
-from .muxer import BatchMuxRunner, build_ffmpeg_command, resolve_slot_language
+from .muxer import BatchMuxRunner, build_ffmpeg_command, resolve_item_stem, resolve_slot_language
 from .parser import (
     AUDIO_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
     VIDEO_EXTENSIONS,
     classify_media_path,
+    compute_name_similarity,
     extract_episode_num,
     extract_season_num,
     format_episode_stem,
+    format_movie_stem,
     guess_series_and_season,
+    sanitize_output_stem,
     sanitize_series_name,
 )
 from .project import SeriesProject
@@ -42,7 +47,7 @@ from .subtitle import (
     normalize_lang_code,
 )
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 
 __all__ = [
     "AUDIO_EXTENSIONS",
@@ -54,9 +59,11 @@ __all__ = [
     "EpisodeMuxResult",
     "InternalStreamInfo",
     "MatchStatus",
+    "MediaItem",
     "MediaKind",
     "MediaProbeError",
     "MuxConfig",
+    "ProjectMode",
     "SUBTITLE_EXTENSIONS",
     "SeriesProject",
     "SlotMatchCell",
@@ -67,6 +74,7 @@ __all__ = [
     "build_ffmpeg_command",
     "check_required_binaries",
     "classify_media_path",
+    "compute_name_similarity",
     "convert_subtitle_to_utf8",
     "decode_subtitle_bytes",
     "detect_subtitle_language",
@@ -74,11 +82,14 @@ __all__ = [
     "extract_season_num",
     "find_binary",
     "format_episode_stem",
+    "format_movie_stem",
     "get_base_dir",
     "guess_language_from_hint",
     "guess_series_and_season",
     "normalize_lang_code",
     "probe_media_streams",
+    "resolve_item_stem",
     "resolve_slot_language",
+    "sanitize_output_stem",
     "sanitize_series_name",
 ]

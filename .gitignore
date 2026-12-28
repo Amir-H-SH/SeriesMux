@@ -6,7 +6,10 @@ __pycache__/
 .Python
 build/
 dist/
+*.spec
 *.egg-info/
+SHA256SUMS.txt
+build_tools/
 
 # Virtual environments
 .venv/
