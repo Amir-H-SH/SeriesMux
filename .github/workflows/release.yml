@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   test:
-    name: Test (Linux, Python ${{ matrix.python-version }})
+    name: Lint & Test (Linux, Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -28,14 +28,30 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
-      - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install FFmpeg and headless Qt runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libegl1 libgl1 libxkbcommon0 libdbus-1-3
+
+      - name: Install dependencies and linter
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt "ruff>=0.6.0"
+
+      - name: Run Ruff linter
+        run: ruff check .
 
       - name: Byte-compile check
         run: python -m compileall -q main.py series_mux scripts tests
 
-      - name: Run unit and FFmpeg integration tests
+      - name: Run unit, UI headless, and FFmpeg integration tests
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -W error -m unittest discover -s tests -v
 
   build-windows:
@@ -61,48 +77,73 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: Download static FFmpeg & FFprobe (Windows x64)
+      - name: Download and verify static FFmpeg & FFprobe (Windows x64)
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
           $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          $shaUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256"
           $zipPath = "ffmpeg-essentials.zip"
+          $expectedHash = ""
           for ($i = 1; $i -le 3; $i++) {
             try {
               Invoke-WebRequest -Uri $url -OutFile $zipPath -TimeoutSec 120
+              $shaResp = Invoke-WebRequest -Uri $shaUrl -UseBasicParsing -TimeoutSec 30
+              $expectedHash = ([System.Text.Encoding]::UTF8.GetString($shaResp.Content)).Trim().Split(" ")[0].ToLower()
               break
             } catch {
               if ($i -eq 3) { throw }
               Start-Sleep -Seconds 5
             }
           }
+          $actualZipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          if (-not $expectedHash -or $actualZipHash -ne $expectedHash) {
+            throw "FFmpeg archive SHA256 mismatch: expected '$expectedHash', got '$actualZipHash'"
+          }
+          Write-Host "Verified FFmpeg archive SHA256: $actualZipHash"
           Expand-Archive -Path $zipPath -DestinationPath "ffmpeg-extract" -Force
           New-Item -ItemType Directory -Path "build_tools" -Force | Out-Null
           $ffmpeg = Get-ChildItem -Path "ffmpeg-extract" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
           $ffprobe = Get-ChildItem -Path "ffmpeg-extract" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+          $ffLicense = Get-ChildItem -Path "ffmpeg-extract" -Recurse -Filter "LICENSE*" | Select-Object -First 1
           if (-not $ffmpeg -or -not $ffprobe) {
             throw "Failed to locate ffmpeg.exe or ffprobe.exe in extracted archive."
           }
           Copy-Item $ffmpeg.FullName "build_tools/ffmpeg.exe"
           Copy-Item $ffprobe.FullName "build_tools/ffprobe.exe"
+          if ($ffLicense) {
+            Copy-Item $ffLicense.FullName "build_tools/FFMPEG-LICENSE.txt"
+          }
           $toolsDir = (Resolve-Path "build_tools").Path
           "$toolsDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Run Ruff linter on Windows
+        run: ruff check .
+
       - name: Run full test suite on Windows
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: python -W error -m unittest discover -s tests -v
 
       - name: Build standalone SeriesMux.exe
         run: python scripts/build_exe.py --ffmpeg build_tools/ffmpeg.exe --ffprobe build_tools/ffprobe.exe
 
-      - name: Verify executable and SHA256SUMS.txt
+      - name: Attach FFmpeg license notice and verify executable SHA256
         shell: pwsh
         run: |
+          if (Test-Path "build_tools/FFMPEG-LICENSE.txt") {
+            Copy-Item "build_tools/FFMPEG-LICENSE.txt" "dist/FFMPEG-LICENSE.txt" -Force
+          } else {
+            "This release bundles unmodified FFmpeg/FFprobe binaries (https://ffmpeg.org/legal.html)." |
+              Out-File -FilePath "dist/FFMPEG-LICENSE.txt" -Encoding utf8
+          }
           $exe = Get-Item "dist/SeriesMux.exe"
           if ($exe.Length -lt 20MB) {
             throw "SeriesMux.exe appears unexpectedly small ($($exe.Length) bytes)."
           }
           $actual = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
-          $recorded = (Get-Content "dist/SHA256SUMS.txt").Trim().Split(" ")[0].ToLower()
+          $firstLine = (Get-Content "dist/SHA256SUMS.txt" | Select-Object -First 1).Trim()
+          $recorded = $firstLine.Split(" ")[0].ToLower()
           if ($actual -ne $recorded) {
             throw "SHA256 mismatch: expected $recorded, got $actual"
           }
@@ -115,6 +156,7 @@ jobs:
           path: |
             dist/SeriesMux.exe
             dist/SHA256SUMS.txt
+            dist/FFMPEG-LICENSE.txt
           if-no-files-found: error
 
   release:
@@ -139,3 +181,4 @@ jobs:
           files: |
             release-assets/SeriesMux.exe
             release-assets/SHA256SUMS.txt
+            release-assets/FFMPEG-LICENSE.txt

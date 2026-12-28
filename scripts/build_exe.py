@@ -6,7 +6,7 @@ Examples:
     python3 scripts/build_exe.py --ffmpeg ./ffmpeg.exe
 
     # Pass both binaries explicitly
-    python3 scripts/build_exe.py --ffmpeg ./build_tools/ffmpeg.exe --ffprobe ./build_tools/ffprobe.exe
+    python3 scripts/build_exe.py --ffmpeg ./tools/ffmpeg.exe --ffprobe ./tools/ffprobe.exe
 
     # Build without bundling FFmpeg (uses system PATH at runtime)
     python3 scripts/build_exe.py --no-bundle-ffmpeg
@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -129,30 +130,75 @@ def compute_sha256(file_path: Path) -> str:
     return digest.hexdigest()
 
 
-def write_sha256sums(artifact_path: Path, output_file: Path | None = None) -> tuple[Path, str]:
-    """Write standard `sha256sum`-compatible `SHA256SUMS.txt` alongside the built artifact."""
-    checksum = compute_sha256(artifact_path)
-    target = output_file or (artifact_path.parent / "SHA256SUMS.txt")
-    target.write_text(f"{checksum}  {artifact_path.name}\n", encoding="utf-8")
-    return target, checksum
+def write_sha256sums(
+    artifact_path: Path | Sequence[Path],
+    output_file: Path | None = None,
+) -> tuple[Path, str]:
+    """Write standard `sha256sum`-compatible `SHA256SUMS.txt` alongside built artifact(s)."""
+    artifacts = [artifact_path] if isinstance(artifact_path, Path) else list(artifact_path)
+    if not artifacts:
+        raise ValueError("At least one artifact path is required.")
+    lines: list[str] = []
+    first_checksum = ""
+    for idx, path in enumerate(artifacts):
+        checksum = compute_sha256(path)
+        if idx == 0:
+            first_checksum = checksum
+        lines.append(f"{checksum}  {path.name}")
+    target = output_file or (artifacts[0].parent / "SHA256SUMS.txt")
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return target, first_checksum
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Build standalone SeriesMux executable with PyInstaller."
     )
-    parser.add_argument("--name", default="SeriesMux", help="Output executable name (default: SeriesMux).")
-    parser.add_argument("--ffmpeg", type=Path, help="Path to ffmpeg / ffmpeg.exe binary to bundle.")
-    parser.add_argument("--ffprobe", type=Path, help="Path to ffprobe / ffprobe.exe binary to bundle.")
+    parser.add_argument(
+        "--name",
+        default="SeriesMux",
+        help="Output executable name (default: SeriesMux).",
+    )
+    parser.add_argument(
+        "--ffmpeg",
+        type=Path,
+        help="Path to ffmpeg / ffmpeg.exe binary to bundle.",
+    )
+    parser.add_argument(
+        "--ffprobe",
+        type=Path,
+        help="Path to ffprobe / ffprobe.exe binary to bundle.",
+    )
     parser.add_argument(
         "--no-bundle-ffmpeg",
         action="store_true",
         help="Skip bundling ffmpeg/ffprobe inside the executable.",
     )
-    parser.add_argument("--icon", type=Path, help="Optional application icon (.ico / .icns).")
-    parser.add_argument("--onedir", action="store_true", help="Build a folder bundle instead of --onefile.")
-    parser.add_argument("--console", action="store_true", help="Keep console window attached (debug builds).")
-    parser.add_argument("--no-clean", action="store_true", help="Reuse previous PyInstaller build cache.")
+    parser.add_argument(
+        "--icon",
+        type=Path,
+        help="Optional application icon (.ico / .icns).",
+    )
+    parser.add_argument(
+        "--onedir",
+        action="store_true",
+        help="Build a folder bundle instead of --onefile.",
+    )
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="Keep console window attached (debug/CLI builds).",
+    )
+    parser.add_argument(
+        "--with-cli-exe",
+        action="store_true",
+        help="Also build a dedicated '<name>-cli' console executable alongside the GUI app.",
+    )
+    parser.add_argument(
+        "--no-clean",
+        action="store_true",
+        help="Reuse previous PyInstaller build cache.",
+    )
     return parser
 
 
@@ -190,36 +236,46 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[!] Icon file not found: {icon_path}", file=sys.stderr)
             return 2
 
-    cmd = build_pyinstaller_command(
-        name=args.name,
-        ffmpeg_path=ffmpeg_bin,
-        ffprobe_path=ffprobe_bin,
-        icon_path=icon_path,
-        onedir=args.onedir,
-        console=args.console,
-        clean=not args.no_clean,
-    )
+    targets: list[tuple[str, bool]] = [(args.name, args.console)]
+    if args.with_cli_exe and not args.console:
+        targets.append((f"{args.name}-cli", True))
 
-    print("[*] Building SeriesMux executable...")
-    if ffmpeg_bin and ffprobe_bin:
-        print(f"    ffmpeg  : {ffmpeg_bin}")
-        print(f"    ffprobe : {ffprobe_bin}")
-    print(f"    command : {' '.join(cmd)}")
+    ext = ".exe" if os.name == "nt" else ""
+    built_artifacts: list[Path] = []
 
-    res = subprocess.run(cmd, cwd=ROOT_DIR, check=False)
-    if res.returncode != 0:
-        print(f"[!] PyInstaller failed with exit code {res.returncode}.", file=sys.stderr)
-        return res.returncode
+    for idx, (target_name, use_console) in enumerate(targets):
+        cmd = build_pyinstaller_command(
+            name=target_name,
+            ffmpeg_path=ffmpeg_bin,
+            ffprobe_path=ffprobe_bin,
+            icon_path=icon_path,
+            onedir=args.onedir,
+            console=use_console,
+            clean=(not args.no_clean) and idx == 0,
+        )
+        print(f"[*] Building {target_name} executable...")
+        if idx == 0 and ffmpeg_bin and ffprobe_bin:
+            print(f"    ffmpeg  : {ffmpeg_bin}")
+            print(f"    ffprobe : {ffprobe_bin}")
+        print(f"    command : {' '.join(cmd)}")
 
-    if not args.onedir:
-        ext = ".exe" if os.name == "nt" else ""
-        artifact = ROOT_DIR / "dist" / f"{args.name}{ext}"
-        if not artifact.is_file():
-            print(f"[!] Expected artifact missing: {artifact}", file=sys.stderr)
-            return 1
-        sums_path, checksum = write_sha256sums(artifact)
-        size_mb = artifact.stat().st_size / (1024 * 1024)
-        print(f"[+] Built   : {artifact} ({size_mb:.1f} MB)")
+        res = subprocess.run(cmd, cwd=ROOT_DIR, check=False)
+        if res.returncode != 0:
+            print(f"[!] PyInstaller failed with exit code {res.returncode}.", file=sys.stderr)
+            return res.returncode
+
+        if not args.onedir:
+            artifact = ROOT_DIR / "dist" / f"{target_name}{ext}"
+            if not artifact.is_file():
+                print(f"[!] Expected artifact missing: {artifact}", file=sys.stderr)
+                return 1
+            built_artifacts.append(artifact)
+
+    if not args.onedir and built_artifacts:
+        sums_path, checksum = write_sha256sums(built_artifacts)
+        for artifact in built_artifacts:
+            size_mb = artifact.stat().st_size / (1024 * 1024)
+            print(f"[+] Built   : {artifact} ({size_mb:.1f} MB)")
         print(f"[+] SHA-256 : {checksum}")
         print(f"[+] Written : {sums_path}")
     else:

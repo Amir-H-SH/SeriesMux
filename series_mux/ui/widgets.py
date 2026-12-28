@@ -27,7 +27,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..models import EpisodeMatchRow, MatchStatus, MediaKind, SlotMatchCell, TrackOrigin, TrackSlot
+from ..models import (
+    EpisodeMatchRow,
+    MatchStatus,
+    MediaKind,
+    SlotMatchCell,
+    TrackOrigin,
+    TrackSlot,
+)
 from ..parser import classify_media_path
 
 _SLOT_MIME_TYPE = "application/x-seriesmux-slot"
@@ -60,7 +67,7 @@ def _refresh_widget_style(widget: QWidget) -> None:
 
 
 def _parse_slot_drag(mime: QMimeData, expected_owner: str) -> tuple[MediaKind, str] | None:
-    """Parse owner-scoped slot drag payload, returning `(MediaKind, slot_id)` if it belongs here."""
+    """Parse owner-scoped slot drag payload, returning `(MediaKind, slot_id)` if owned."""
     if not mime.hasFormat(_SLOT_MIME_TYPE):
         return None
     payload = bytes(mime.data(_SLOT_MIME_TYPE)).decode("utf-8", errors="ignore")
@@ -104,14 +111,15 @@ class _DragHandleLabel(QLabel):
             return
         drag = QDrag(self)
         mime = QMimeData()
-        mime.setData(_SLOT_MIME_TYPE, f"{self._owner_id}|{self._kind.value}|{self._slot_id}".encode())
+        raw_payload = f"{self._owner_id}|{self._kind.value}|{self._slot_id}".encode()
+        mime.setData(_SLOT_MIME_TYPE, raw_payload)
         drag.setMimeData(mime)
         drag.exec(Qt.DropAction.MoveAction)
         self._press_pos = None
 
 
 class _ClickableHeader(QFrame):
-    """Card header bar that toggles expand/collapse on left-click and emits context menu on right-click."""
+    """Card header bar toggling expand/collapse on left-click and context menu on right-click."""
 
     clicked = Signal()
     context_requested = Signal(object)  # QPoint (global)
@@ -122,11 +130,12 @@ class _ClickableHeader(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            if self.rect().contains(event.position().toPoint()):
-                self.clicked.emit()
-                event.accept()
-                return
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self.clicked.emit()
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -160,8 +169,9 @@ class EmptyDropZone(QFrame):
         layout.addWidget(title)
 
         sub = QLabel(
-            "Works automatically for single movies, multiple movies, and full TV seasons.\n"
-            "Sidecar subtitles (.srt, .ass, .vtt) and audio dubs (.mka, .mp3, .aac) are matched automatically."
+            "Works automatically for single movies, multiple movies, and multi-season TV series.\n"
+            "Sidecar subtitles (.srt, .ass, .vtt, .idx/.sub) and dubs (.mka, .mp3, .aac) "
+            "are matched automatically."
         )
         sub.setObjectName("SubtleSummary")
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -236,6 +246,9 @@ class MasterTrackRowWidget(QFrame):
         super().__init__(parent)
         self.slot_id = slot.slot_id
         self.kind = slot.kind
+        self._last_valid_title = slot.title if title_text is None else title_text
+        self._last_valid_lang = slot.language if lang_text is None else lang_text
+        self._lang_dirty = False
         self.setObjectName("TrackRow")
         self.setProperty("disabledTrack", not enabled)
 
@@ -284,24 +297,22 @@ class MasterTrackRowWidget(QFrame):
         desc.setToolTip(description_text)
         layout.addWidget(desc, stretch=1)
 
-        self.title_edit = QLineEdit(slot.title if title_text is None else title_text)
+        self.title_edit = QLineEdit(self._last_valid_title)
         self.title_edit.setPlaceholderText("Track title")
         self.title_edit.setToolTip("Display title in VLC / media players")
         self.title_edit.setFixedWidth(130)
-        self.title_edit.editingFinished.connect(
-            lambda: self.title_changed.emit(self.slot_id, self.title_edit.text().strip())
-        )
+        self.title_edit.textEdited.connect(self._on_title_edited)
+        self.title_edit.editingFinished.connect(self._on_title_finished)
         layout.addWidget(self.title_edit)
 
-        self.lang_edit = QLineEdit(slot.language if lang_text is None else lang_text)
+        self.lang_edit = QLineEdit(self._last_valid_lang)
         self.lang_edit.setPlaceholderText("eng")
         self.lang_edit.setToolTip("ISO 639-2 language code (e.g. eng, fas, fra)")
         self.lang_edit.setMaxLength(8)
         self.lang_edit.setFixedWidth(48)
         self.lang_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lang_edit.editingFinished.connect(
-            lambda: self.lang_changed.emit(self.slot_id, self.lang_edit.text().strip())
-        )
+        self.lang_edit.textEdited.connect(self._on_lang_edited)
+        self.lang_edit.editingFinished.connect(self._on_lang_finished)
         layout.addWidget(self.lang_edit)
 
         if slot.origin == TrackOrigin.EXTERNAL and allow_remove:
@@ -315,9 +326,46 @@ class MasterTrackRowWidget(QFrame):
             spacer.setFixedWidth(24)
             layout.addWidget(spacer)
 
+    def _on_title_edited(self, text: str) -> None:
+        cleaned = text.strip()
+        if cleaned and cleaned != self._last_valid_title:
+            self._last_valid_title = cleaned
+            self.title_changed.emit(self.slot_id, cleaned)
+
+    def _on_title_finished(self) -> None:
+        cleaned = self.title_edit.text().strip()
+        if not cleaned:
+            self.title_edit.blockSignals(True)
+            self.title_edit.setText(self._last_valid_title)
+            self.title_edit.blockSignals(False)
+            return
+        if cleaned != self._last_valid_title:
+            self._last_valid_title = cleaned
+            self.title_changed.emit(self.slot_id, cleaned)
+
+    def _on_lang_edited(self, _text: str) -> None:
+        self._lang_dirty = True
+
+    def _on_lang_finished(self) -> None:
+        self._lang_dirty = False
+        cleaned = self.lang_edit.text().strip()
+        if not cleaned:
+            self.lang_edit.blockSignals(True)
+            self.lang_edit.setText(self._last_valid_lang)
+            self.lang_edit.blockSignals(False)
+            return
+        self._last_valid_lang = cleaned
+        self.lang_changed.emit(self.slot_id, cleaned)
+
+    def flush_pending_edits(self) -> None:
+        """Commit any unfocused in-progress edits before parent widgets rebuild."""
+        self._on_title_finished()
+        if self._lang_dirty:
+            self._on_lang_finished()
+
 
 class EpisodeTrackRowWidget(QFrame):
-    """Per-episode track row inside an expanded episode accordion (supports overrides & attach/detach)."""
+    """Per-episode track row inside an expanded episode accordion (overrides & attach/detach)."""
 
     toggled = Signal(str, bool)
     attach_clicked = Signal(str, object)  # (slot_id, MediaKind)
@@ -385,7 +433,9 @@ class EpisodeTrackRowWidget(QFrame):
                 attach_btn = QPushButton("Attach...")
                 attach_btn.setObjectName("GhostBtn")
                 attach_btn.setToolTip("Choose a file for this track slot")
-                attach_btn.clicked.connect(lambda: self.attach_clicked.emit(self.slot_id, cell.kind))
+                attach_btn.clicked.connect(
+                    lambda: self.attach_clicked.emit(self.slot_id, cell.kind)
+                )
                 layout.addWidget(attach_btn)
 
     @staticmethod
@@ -394,16 +444,24 @@ class EpisodeTrackRowWidget(QFrame):
             return "Disabled for this episode", "muted", "Unchecked for this episode"
         if cell.origin == TrackOrigin.INTERNAL:
             if cell.status == MatchStatus.MISSING:
-                return "Internal stream absent in this file", "warn", "This episode video lacks this stream index"
+                return (
+                    "Internal stream absent in this file",
+                    "warn",
+                    "This episode video lacks this stream index",
+                )
             codec = f" ({cell.codec})" if cell.codec else ""
             return f"Embedded stream{codec}", "muted", cell.source_label or "Embedded stream"
         if cell.file_path is not None:
             return cell.file_path.name, "muted", str(cell.file_path)
-        return "Missing — drop file on this episode or click Attach", "warn", "No file matched for this episode"
+        return (
+            "Missing — drop file on this episode or click Attach",
+            "warn",
+            "No file matched for this episode",
+        )
 
 
 class SeasonMasterCard(QFrame):
-    """Collapsible Season Defaults row at the top of the unified list (Series mode with 2+ episodes)."""
+    """Collapsible Season Defaults row at the top of the unified list (Series mode, 2+ episodes)."""
 
     expand_toggled = Signal(bool)
     add_track_folder_requested = Signal(object)  # MediaKind
@@ -453,8 +511,9 @@ class SeasonMasterCard(QFrame):
 
         en_audio = sum(1 for s in audio_slots if s.enabled)
         en_sub = sum(1 for s in subtitle_slots if s.enabled)
+        sub_plural = "s" if en_sub != 1 else ""
         summary = QLabel(
-            f"{en_audio} Audio · {en_sub} Sub{'s' if en_sub != 1 else ''} · applies to all {episode_count} episodes"
+            f"{en_audio} Audio · {en_sub} Sub{sub_plural} · applies to all {episode_count} episodes"
         )
         summary.setObjectName("SubtleSummary")
         h_layout.addWidget(summary)
@@ -464,21 +523,29 @@ class SeasonMasterCard(QFrame):
         add_btn.setObjectName("GhostBtn")
         add_menu = QMenu(add_btn)
         act_sub_folder = QAction("Subtitle Folder...", add_menu)
-        act_sub_folder.triggered.connect(lambda: self.add_track_folder_requested.emit(MediaKind.SUBTITLE))
+        act_sub_folder.triggered.connect(
+            lambda: self.add_track_folder_requested.emit(MediaKind.SUBTITLE)
+        )
         add_menu.addAction(act_sub_folder)
 
         act_sub_files = QAction("Subtitle Files...", add_menu)
-        act_sub_files.triggered.connect(lambda: self.add_track_files_requested.emit(MediaKind.SUBTITLE))
+        act_sub_files.triggered.connect(
+            lambda: self.add_track_files_requested.emit(MediaKind.SUBTITLE)
+        )
         add_menu.addAction(act_sub_files)
 
         add_menu.addSeparator()
 
         act_aud_folder = QAction("Audio / Dub Folder...", add_menu)
-        act_aud_folder.triggered.connect(lambda: self.add_track_folder_requested.emit(MediaKind.AUDIO))
+        act_aud_folder.triggered.connect(
+            lambda: self.add_track_folder_requested.emit(MediaKind.AUDIO)
+        )
         add_menu.addAction(act_aud_folder)
 
         act_aud_files = QAction("Audio / Dub Files...", add_menu)
-        act_aud_files.triggered.connect(lambda: self.add_track_files_requested.emit(MediaKind.AUDIO))
+        act_aud_files.triggered.connect(
+            lambda: self.add_track_files_requested.emit(MediaKind.AUDIO)
+        )
         add_menu.addAction(act_aud_files)
 
         add_btn.setMenu(add_menu)
@@ -496,13 +563,16 @@ class SeasonMasterCard(QFrame):
             b_layout.setContentsMargins(12, 8, 12, 10)
             b_layout.setSpacing(5)
 
-            self._populate_group(b_layout, MediaKind.AUDIO, "AUDIO TRACKS", audio_slots, episode_count)
+            self._populate_group(
+                b_layout, MediaKind.AUDIO, "AUDIO TRACKS", audio_slots, episode_count
+            )
             self._populate_group(
                 b_layout, MediaKind.SUBTITLE, "SUBTITLE TRACKS", subtitle_slots, episode_count
             )
 
             hint = QLabel(
-                "Drag ⋮⋮ or use ▲/▼ to reorder · First checked Audio & Subtitle become Default in VLC"
+                "Drag ⋮⋮ or use ▲/▼ to reorder · "
+                "First checked Audio & Subtitle become Default in VLC"
             )
             hint.setObjectName("MutedText")
             b_layout.addSpacing(2)
@@ -527,7 +597,17 @@ class SeasonMasterCard(QFrame):
             layout.addWidget(empty)
             return
 
-        first_enabled_id = next((s.slot_id for s in slots if s.enabled), None)
+        first_enabled_id = next(
+            (
+                s.slot_id
+                for s in slots
+                if s.enabled and (s.origin == TrackOrigin.INTERNAL or bool(s.episode_files))
+            ),
+            None,
+        )
+        if first_enabled_id is None:
+            first_enabled_id = next((s.slot_id for s in slots if s.enabled), None)
+
         total = len(slots)
         for idx, slot in enumerate(slots):
             row = MasterTrackRowWidget(
@@ -549,13 +629,20 @@ class SeasonMasterCard(QFrame):
             layout.addWidget(row)
             self._rows_by_kind[kind].append(row)
 
+    def flush_pending_edits(self) -> None:
+        for rows in self._rows_by_kind.values():
+            for row in rows:
+                row.flush_pending_edits()
+
     def update_slot_lang_field(self, slot_id: str, normalized_lang: str) -> None:
         for rows in self._rows_by_kind.values():
             for row in rows:
-                if row.slot_id == slot_id and row.lang_edit.text() != normalized_lang:
-                    row.lang_edit.blockSignals(True)
-                    row.lang_edit.setText(normalized_lang)
-                    row.lang_edit.blockSignals(False)
+                if row.slot_id == slot_id:
+                    row._last_valid_lang = normalized_lang
+                    if row.lang_edit.text() != normalized_lang:
+                        row.lang_edit.blockSignals(True)
+                        row.lang_edit.setText(normalized_lang)
+                        row.lang_edit.blockSignals(False)
                     return
 
     def _toggle_expand(self) -> None:
@@ -633,12 +720,14 @@ class MediaItemCard(QFrame):
     expand_toggled = Signal(int, bool)
     paths_dropped = Signal(object)
     files_dropped_on_item = Signal(int, object)
-    attach_dialog_requested = Signal(int, object, object)  # (ep_num, MediaKind | None, slot_id | None)
+    # (item_key, MediaKind | None, slot_id | None)
+    attach_dialog_requested = Signal(int, object, object)
     detach_requested = Signal(int, str)
     item_slot_toggled = Signal(int, str, bool)
-    item_slot_moved = Signal(int, object, str, str)  # (ep_num, MediaKind, source_slot_id, target_slot_id)
-    item_slot_title_changed = Signal(int, str, str)  # (ep_num, slot_id, new_title)
-    item_slot_lang_changed = Signal(int, str, str)  # (ep_num, slot_id, new_lang)
+    # (item_key, MediaKind, source_slot_id, target_slot_id)
+    item_slot_moved = Signal(int, object, str, str)
+    item_slot_title_changed = Signal(int, str, str)
+    item_slot_lang_changed = Signal(int, str, str)
     rename_requested = Signal(int)
     renumber_requested = Signal(int)
     remove_requested = Signal(int)
@@ -652,7 +741,8 @@ class MediaItemCard(QFrame):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.episode_num = row.episode_num
+        self.item_key = row.item_key
+        self.episode_num = row.item_key
         self._row = row
         self._expanded = expanded
         self._inline_full_controls = inline_full_controls
@@ -668,9 +758,10 @@ class MediaItemCard(QFrame):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Header row
         header = _ClickableHeader(self)
-        header.clicked.connect(lambda: self.expand_toggled.emit(self.episode_num, not self._expanded))
+        header.clicked.connect(
+            lambda: self.expand_toggled.emit(self.item_key, not self._expanded)
+        )
         header.context_requested.connect(self._open_context_menu)
 
         h_layout = QHBoxLayout(header)
@@ -747,7 +838,7 @@ class MediaItemCard(QFrame):
             attach_btn = QPushButton("+ Attach Track...")
             attach_btn.setObjectName("GhostBtn")
             attach_btn.clicked.connect(
-                lambda: self.attach_dialog_requested.emit(self.episode_num, None, None)
+                lambda: self.attach_dialog_requested.emit(self.item_key, None, None)
             )
             footer.addWidget(attach_btn)
             b_layout.addLayout(footer)
@@ -760,7 +851,7 @@ class MediaItemCard(QFrame):
         row: EpisodeMatchRow,
         slots_by_id: dict[str, TrackSlot],
     ) -> None:
-        """Independent reorder/title/lang controls inside the card (Movie mode or 1-episode project)."""
+        """Independent reorder/title/lang controls inside the card (Movie or 1-episode mode)."""
         for kind, heading, cells in (
             (MediaKind.AUDIO, "AUDIO", row.audio_cells),
             (MediaKind.SUBTITLE, "SUBTITLES", row.subtitle_cells),
@@ -775,7 +866,9 @@ class MediaItemCard(QFrame):
                 layout.addWidget(empty)
                 continue
 
-            first_active_id = next((c.slot_id for c in cells if c.status == MatchStatus.MATCHED), None)
+            first_active_id = next(
+                (c.slot_id for c in cells if c.status == MatchStatus.MATCHED), None
+            )
             total = len(cells)
             for idx, cell in enumerate(cells):
                 slot = slots_by_id.get(cell.slot_id)
@@ -795,18 +888,18 @@ class MediaItemCard(QFrame):
                     enabled=cell.item_enabled,
                     title_text=cell.slot_title,
                     lang_text=cell.language,
-                    owner_id=f"item_{self.episode_num}",
+                    owner_id=f"item_{self.item_key}",
                     allow_remove=(cell.origin == TrackOrigin.EXTERNAL),
                     parent=self,
                 )
                 track_row.toggled.connect(
-                    lambda sid, checked: self.item_slot_toggled.emit(self.episode_num, sid, checked)
+                    lambda sid, checked: self.item_slot_toggled.emit(self.item_key, sid, checked)
                 )
                 track_row.title_changed.connect(
-                    lambda sid, text: self.item_slot_title_changed.emit(self.episode_num, sid, text)
+                    lambda sid, text: self.item_slot_title_changed.emit(self.item_key, sid, text)
                 )
                 track_row.lang_changed.connect(
-                    lambda sid, text: self.item_slot_lang_changed.emit(self.episode_num, sid, text)
+                    lambda sid, text: self.item_slot_lang_changed.emit(self.item_key, sid, text)
                 )
                 track_row.move_up_clicked.connect(
                     lambda sid, k=kind: self._emit_step_move(k, sid, -1)
@@ -815,7 +908,7 @@ class MediaItemCard(QFrame):
                     lambda sid, k=kind: self._emit_step_move(k, sid, +1)
                 )
                 track_row.remove_clicked.connect(
-                    lambda sid: self.detach_requested.emit(self.episode_num, sid)
+                    lambda sid: self.detach_requested.emit(self.item_key, sid)
                 )
                 layout.addWidget(track_row)
                 self._rows_by_kind[kind].append(track_row)
@@ -837,7 +930,9 @@ class MediaItemCard(QFrame):
                 layout.addWidget(empty)
                 continue
 
-            first_active_id = next((c.slot_id for c in cells if c.status == MatchStatus.MATCHED), None)
+            first_active_id = next(
+                (c.slot_id for c in cells if c.status == MatchStatus.MATCHED), None
+            )
             for cell in cells:
                 ep_row = EpisodeTrackRowWidget(
                     cell=cell,
@@ -845,23 +940,30 @@ class MediaItemCard(QFrame):
                     parent=self,
                 )
                 ep_row.toggled.connect(
-                    lambda sid, checked: self.item_slot_toggled.emit(self.episode_num, sid, checked)
+                    lambda sid, checked: self.item_slot_toggled.emit(self.item_key, sid, checked)
                 )
                 ep_row.attach_clicked.connect(
-                    lambda sid, k: self.attach_dialog_requested.emit(self.episode_num, k, sid)
+                    lambda sid, k: self.attach_dialog_requested.emit(self.item_key, k, sid)
                 )
                 ep_row.detach_clicked.connect(
-                    lambda sid: self.detach_requested.emit(self.episode_num, sid)
+                    lambda sid: self.detach_requested.emit(self.item_key, sid)
                 )
                 layout.addWidget(ep_row)
+
+    def flush_pending_edits(self) -> None:
+        for rows in self._rows_by_kind.values():
+            for row in rows:
+                row.flush_pending_edits()
 
     def update_slot_lang_field(self, slot_id: str, normalized_lang: str) -> None:
         for rows in self._rows_by_kind.values():
             for row in rows:
-                if row.slot_id == slot_id and row.lang_edit.text() != normalized_lang:
-                    row.lang_edit.blockSignals(True)
-                    row.lang_edit.setText(normalized_lang)
-                    row.lang_edit.blockSignals(False)
+                if row.slot_id == slot_id:
+                    row._last_valid_lang = normalized_lang
+                    if row.lang_edit.text() != normalized_lang:
+                        row.lang_edit.blockSignals(True)
+                        row.lang_edit.setText(normalized_lang)
+                        row.lang_edit.blockSignals(False)
                     return
 
     @staticmethod
@@ -871,7 +973,8 @@ class MediaItemCard(QFrame):
         missing = [
             c for c in (*row.audio_cells, *row.subtitle_cells) if c.status == MatchStatus.MISSING
         ]
-        counts = f"{len(active_audio)} Audio · {len(active_subs)} Sub{'s' if len(active_subs) != 1 else ''}"
+        sub_plural = "s" if len(active_subs) != 1 else ""
+        counts = f"{len(active_audio)} Audio · {len(active_subs)} Sub{sub_plural}"
 
         tip_lines = []
         for c in (*row.audio_cells, *row.subtitle_cells):
@@ -895,20 +998,20 @@ class MediaItemCard(QFrame):
 
         act_sub = QAction("Attach Subtitle File...", menu)
         act_sub.triggered.connect(
-            lambda: self.attach_dialog_requested.emit(self.episode_num, MediaKind.SUBTITLE, None)
+            lambda: self.attach_dialog_requested.emit(self.item_key, MediaKind.SUBTITLE, None)
         )
         menu.addAction(act_sub)
 
         act_audio = QAction("Attach Audio / Dub File...", menu)
         act_audio.triggered.connect(
-            lambda: self.attach_dialog_requested.emit(self.episode_num, MediaKind.AUDIO, None)
+            lambda: self.attach_dialog_requested.emit(self.item_key, MediaKind.AUDIO, None)
         )
         menu.addAction(act_audio)
 
         menu.addSeparator()
 
         act_rename = QAction("Rename Output File...", menu)
-        act_rename.triggered.connect(lambda: self.rename_requested.emit(self.episode_num))
+        act_rename.triggered.connect(lambda: self.rename_requested.emit(self.item_key))
         menu.addAction(act_rename)
 
         renum_label = (
@@ -917,13 +1020,13 @@ class MediaItemCard(QFrame):
             else f"Renumber Episode ({self._row.display_badge})..."
         )
         act_renum = QAction(renum_label, menu)
-        act_renum.triggered.connect(lambda: self.renumber_requested.emit(self.episode_num))
+        act_renum.triggered.connect(lambda: self.renumber_requested.emit(self.item_key))
         menu.addAction(act_renum)
 
         menu.addSeparator()
 
         act_remove = QAction("Remove", menu)
-        act_remove.triggered.connect(lambda: self.remove_requested.emit(self.episode_num))
+        act_remove.triggered.connect(lambda: self.remove_requested.emit(self.item_key))
         menu.addAction(act_remove)
 
         menu.exec(global_pos)
@@ -936,7 +1039,7 @@ class MediaItemCard(QFrame):
         idx = ids.index(slot_id)
         target_idx = idx + delta
         if 0 <= target_idx < len(ids):
-            self.item_slot_moved.emit(self.episode_num, kind, slot_id, ids[target_idx])
+            self.item_slot_moved.emit(self.item_key, kind, slot_id, ids[target_idx])
 
     def _set_drag_highlight(self, active: bool) -> None:
         if self.property("dragActive") != active:
@@ -945,7 +1048,7 @@ class MediaItemCard(QFrame):
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         mime = event.mimeData()
-        owner_id = f"item_{self.episode_num}"
+        owner_id = f"item_{self.item_key}"
         if self._inline_full_controls and _parse_slot_drag(mime, owner_id) is not None:
             self._set_drag_highlight(True)
             event.acceptProposedAction()
@@ -958,8 +1061,11 @@ class MediaItemCard(QFrame):
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
         mime = event.mimeData()
-        owner_id = f"item_{self.episode_num}"
-        if (self._inline_full_controls and _parse_slot_drag(mime, owner_id) is not None) or mime.hasUrls():
+        owner_id = f"item_{self.item_key}"
+        has_own_slot = (
+            self._inline_full_controls and _parse_slot_drag(mime, owner_id) is not None
+        )
+        if has_own_slot or mime.hasUrls():
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -971,13 +1077,13 @@ class MediaItemCard(QFrame):
     def dropEvent(self, event: QDropEvent) -> None:
         self._set_drag_highlight(False)
         mime = event.mimeData()
-        owner_id = f"item_{self.episode_num}"
+        owner_id = f"item_{self.item_key}"
         parsed = _parse_slot_drag(mime, owner_id) if self._inline_full_controls else None
         if parsed is not None:
             kind, source_id = parsed
             target_id = self._find_drop_target_slot_id(kind, event.position().toPoint())
             if target_id and target_id != source_id:
-                self.item_slot_moved.emit(self.episode_num, kind, source_id, target_id)
+                self.item_slot_moved.emit(self.item_key, kind, source_id, target_id)
             event.acceptProposedAction()
             return
 
@@ -987,7 +1093,7 @@ class MediaItemCard(QFrame):
             return
 
         if is_direct_track_drop(paths):
-            self.files_dropped_on_item.emit(self.episode_num, paths)
+            self.files_dropped_on_item.emit(self.item_key, paths)
         else:
             self.paths_dropped.emit(paths)
         event.acceptProposedAction()

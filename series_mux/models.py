@@ -48,12 +48,24 @@ class InternalStreamInfo:
     codec: str
     language: str = "und"
     title: str = ""
+    forced: bool = False
+    hearing_impaired: bool = False
+    comment: bool = False
 
     def format_summary(self) -> str:
         """Return a concise human-readable description for UI display."""
         label = "Audio" if self.kind == MediaKind.AUDIO else "Sub"
         title_part = f" '{self.title}'" if self.title else ""
-        return f"Internal {label} #{self.stream_index + 1} · {self.language} ({self.codec}){title_part}"
+        flags: list[str] = []
+        if self.forced:
+            flags.append("Forced")
+        if self.hearing_impaired:
+            flags.append("SDH")
+        if self.comment:
+            flags.append("Commentary")
+        flag_part = f" [{'/'.join(flags)}]" if flags else ""
+        idx = self.stream_index + 1
+        return f"Internal {label} #{idx} · {self.language} ({self.codec}){title_part}{flag_part}"
 
 
 @dataclass
@@ -61,8 +73,8 @@ class TrackSlot:
     """Represents one ordered audio or subtitle slot across the batch.
 
     Internal slots reference an embedded stream index (`internal_stream_index`).
-    External slots map item/episode keys directly to file paths (`episode_files`),
-    enabling batch folder matching, standalone movie matching, and per-item overrides.
+    External slots map item keys directly to file paths (`episode_files`),
+    enabling multi-season series matching, standalone movie matching, and overrides.
     """
 
     slot_id: str
@@ -114,13 +126,23 @@ class EpisodeItem:
     subtitle_order: list[str] | None = None
     title_overrides: dict[str, str] = field(default_factory=dict)
     lang_overrides: dict[str, str] = field(default_factory=dict)
+    season_num: int | None = None
+    item_key: int = 0
+    duration_seconds: float = 0.0
+    has_attachments: bool = False
+
+    def __post_init__(self) -> None:
+        if self.item_key == 0:
+            self.item_key = self.episode_num
 
     def has_internal_stream(self, kind: MediaKind, stream_index: int) -> bool:
         """Check whether this video contains the given internal stream index."""
         streams = self.internal_audios if kind == MediaKind.AUDIO else self.internal_subs
         return 0 <= stream_index < len(streams)
 
-    def get_internal_stream(self, kind: MediaKind, stream_index: int) -> InternalStreamInfo | None:
+    def get_internal_stream(
+        self, kind: MediaKind, stream_index: int
+    ) -> InternalStreamInfo | None:
         """Return the internal stream info at `stream_index`, if present."""
         streams = self.internal_audios if kind == MediaKind.AUDIO else self.internal_subs
         if 0 <= stream_index < len(streams):
@@ -128,7 +150,7 @@ class EpisodeItem:
         return None
 
     def is_slot_enabled(self, slot: TrackSlot) -> bool:
-        """Return effective enabled state for `slot` on this item, respecting per-item overrides."""
+        """Return effective enabled state for `slot` on this item, respecting overrides."""
         if slot.slot_id in self.disabled_slot_ids:
             return False
         if slot.slot_id in self.enabled_slot_ids:
@@ -157,7 +179,7 @@ class EpisodeItem:
         return self.title_overrides.get(slot.slot_id, slot.title)
 
     def effective_slot_language(self, slot: TrackSlot) -> str:
-        """Return this item's custom language override for `slot`, or the slot's default language."""
+        """Return this item's custom language override for `slot`, or the slot's default."""
         return self.lang_overrides.get(slot.slot_id, slot.language)
 
 
@@ -194,6 +216,12 @@ class EpisodeMatchRow:
     is_standalone: bool = False
     display_badge: str = ""
     custom_stem: str | None = None
+    season_num: int | None = None
+    item_key: int = 0
+
+    def __post_init__(self) -> None:
+        if self.item_key == 0:
+            object.__setattr__(self, "item_key", self.episode_num)
 
     @property
     def has_missing_tracks(self) -> bool:
@@ -229,6 +257,7 @@ class MuxConfig:
     subtitle_slots: list[TrackSlot]
     strip_global_metadata: bool = True
     output_extension: str = ".mkv"
+    strip_chapters: bool = False
 
 
 @dataclass
@@ -241,6 +270,11 @@ class EpisodeMuxResult:
     error_message: str = ""
     warnings: list[str] = field(default_factory=list)
     cancelled: bool = False
+    item_key: int = 0
+
+    def __post_init__(self) -> None:
+        if self.item_key == 0:
+            self.item_key = self.episode_num
 
 
 @dataclass

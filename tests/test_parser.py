@@ -14,22 +14,28 @@ from series_mux.parser import (
     format_episode_stem,
     format_movie_stem,
     guess_series_and_season,
+    has_strong_episode_marker,
     sanitize_output_stem,
     sanitize_series_name,
 )
 
 
 class TestParser(unittest.TestCase):
-    def test_extract_episode_num_standard_patterns(self) -> None:
+    def test_extract_episode_num_standard_multi_ep_and_4digit_patterns(self) -> None:
         cases = {
             "Friends.S06E01.720p.BluRay.x265.mkv": 1,
             "Game.of.Thrones.s08.e06.1080p.WEB-DL.DDP5.1.H.264.mkv": 6,
+            "Show.S01E01E02.1080p.WEB-DL.mkv": 1,
+            "Show.S01E03-E04.1080p.mkv": 3,
+            "Show.S02E05-06.720p.mkv": 5,
             "Breaking_Bad_2x11_HDTV.avi": 11,
             "Gravity.Falls.Ep04.1080p.mp4": 4,
             "Sherlock Episode 03.mkv": 3,
             "07 - The One With The Embryos.mkv": 7,
             "12.srt": 12,
             "[SubsPlease] Frieren - 24 (1080p) [A1B2C3D4].mkv": 24,
+            "[SubsPlease] One Piece - 1089 (1080p) [ABCD1234].mkv": 1089,
+            "One.Piece.S21E1089.1080p.mkv": 1089,
             "1923.S01E02.1080p.WEB-DL.DDP5.1.H264.mkv": 2,
             "Show.S01E105.720p.mkv": 105,
         }
@@ -50,7 +56,18 @@ class TestParser(unittest.TestCase):
             14,
         )
 
-    def test_format_movie_stem_and_similarity(self) -> None:
+    def test_has_strong_episode_marker_distinguishes_movies_with_numerals(self) -> None:
+        self.assertFalse(has_strong_episode_marker("District.9.1080p.BluRay.mkv"))
+        self.assertFalse(has_strong_episode_marker("300.1080p.BluRay.mkv"))
+        self.assertFalse(has_strong_episode_marker("Toy.Story.3.720p.BluRay.mkv"))
+
+        self.assertTrue(has_strong_episode_marker("Friends.S06E01.mkv"))
+        self.assertTrue(has_strong_episode_marker("07 - The One With The Embryos.mkv"))
+        self.assertTrue(has_strong_episode_marker("01.1080p.mkv"))
+        self.assertTrue(has_strong_episode_marker("12.srt"))
+        self.assertTrue(has_strong_episode_marker(Path("/tv/Season 2/3.mkv")))
+
+    def test_format_movie_stem_editions_and_similarity(self) -> None:
         self.assertEqual(
             format_movie_stem("Inception.2010.1080p.BluRay.x265-RARBG.mkv"),
             "Inception (2010)",
@@ -64,13 +81,25 @@ class TestParser(unittest.TestCase):
             "Spider-Man 2 (2004)",
         )
         self.assertEqual(
+            format_movie_stem("Blade.Runner.1982.Final.Cut.1080p.BluRay.mkv"),
+            "Blade Runner (1982) - Final Cut",
+        )
+        self.assertEqual(
+            format_movie_stem("Blade.Runner.1982.Directors.Cut.1080p.BluRay.mkv"),
+            "Blade Runner (1982) - Director's Cut",
+        )
+        self.assertEqual(
             format_movie_stem("My_Short_Film_1080p_x264.mp4"),
             "My Short Film",
         )
         self.assertEqual(sanitize_output_stem("Inception: Cut?.mkv"), "Inception Cut")
 
-        sim_match = compute_name_similarity("Inception.2010.fa.srt", "Inception.2010.1080p.BluRay.mkv")
-        sim_miss = compute_name_similarity("Inception.2010.fa.srt", "Interstellar.2014.1080p.BluRay.mkv")
+        sim_match = compute_name_similarity(
+            "Inception.2010.fa.srt", "Inception.2010.1080p.BluRay.mkv"
+        )
+        sim_miss = compute_name_similarity(
+            "Inception.2010.fa.srt", "Interstellar.2014.1080p.BluRay.mkv"
+        )
         self.assertGreater(sim_match, 0.9)
         self.assertEqual(sim_miss, 0.0)
 
@@ -87,6 +116,10 @@ class TestParser(unittest.TestCase):
             ("Game.Of.Thrones", 4),
         )
         self.assertEqual(
+            guess_series_and_season("Show.S01E01E02.1080p.mkv"),
+            ("Show", 1),
+        )
+        self.assertEqual(
             guess_series_and_season(Path("/tv/Breaking Bad Season 3/01 - No Mas.mkv")),
             ("Breaking.Bad", 3),
         )
@@ -99,11 +132,13 @@ class TestParser(unittest.TestCase):
         self.assertEqual(sanitize_series_name("Game: Of / Thrones?"), "Game.Of.Thrones")
         self.assertEqual(format_episode_stem("Friends", 6, 1), "Friends.S06E01")
         self.assertEqual(format_episode_stem("One Piece", 1, 105), "One.Piece.S01E105")
+        self.assertEqual(format_episode_stem("One Piece", 21, 1089), "One.Piece.S21E1089")
 
     def test_classify_media_path(self) -> None:
         self.assertEqual(classify_media_path("ep1.MKV"), MediaKind.VIDEO)
         self.assertEqual(classify_media_path("dub.mka"), MediaKind.AUDIO)
         self.assertEqual(classify_media_path("sub.ass"), MediaKind.SUBTITLE)
+        self.assertEqual(classify_media_path("vob.idx"), MediaKind.SUBTITLE)
         self.assertIsNone(classify_media_path("notes.txt"))
 
 

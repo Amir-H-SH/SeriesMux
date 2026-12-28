@@ -1,3 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "series-mux"
+version = "1.0.0"
+description = "Lossless MKV muxer and metadata cleaner for movies and TV series."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "Amirhossein Shahmohammadi" }]
+dependencies = [
+    "PySide6-Essentials>=6.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pyinstaller>=6.10.0",
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+series-mux = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["series_mux*"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py310"

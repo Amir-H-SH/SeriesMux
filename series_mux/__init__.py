@@ -1,10 +1,14 @@
 """SeriesMux: Cross-platform lossless MKV muxer and metadata cleaner for movies and TV series."""
 
 from .media import (
+    DEFAULT_PROBE_TIMEOUT,
     MediaProbeError,
+    MediaProbeInfo,
     check_required_binaries,
     find_binary,
     get_base_dir,
+    probe_media_details,
+    probe_media_info,
     probe_media_streams,
 )
 from .models import (
@@ -23,7 +27,12 @@ from .models import (
     TrackOrigin,
     TrackSlot,
 )
-from .muxer import BatchMuxRunner, build_ffmpeg_command, resolve_item_stem, resolve_slot_language
+from .muxer import (
+    BatchMuxRunner,
+    build_ffmpeg_command,
+    resolve_item_stem,
+    resolve_slot_language,
+)
 from .parser import (
     AUDIO_EXTENSIONS,
     SUBTITLE_EXTENSIONS,
@@ -35,6 +44,7 @@ from .parser import (
     format_episode_stem,
     format_movie_stem,
     guess_series_and_season,
+    has_strong_episode_marker,
     sanitize_output_stem,
     sanitize_series_name,
 )
@@ -44,7 +54,10 @@ from .subtitle import (
     decode_subtitle_bytes,
     detect_subtitle_language,
     guess_language_from_hint,
+    is_binary_subtitle,
     normalize_lang_code,
+    normalize_persian_text,
+    resolve_vobsub_index,
 )
 
 __version__ = "1.0.0"
@@ -54,6 +67,7 @@ __all__ = [
     "AddPathsReport",
     "BatchMuxReport",
     "BatchMuxRunner",
+    "DEFAULT_PROBE_TIMEOUT",
     "EpisodeItem",
     "EpisodeMatchRow",
     "EpisodeMuxResult",
@@ -62,6 +76,7 @@ __all__ = [
     "MediaItem",
     "MediaKind",
     "MediaProbeError",
+    "MediaProbeInfo",
     "MuxConfig",
     "ProjectMode",
     "SUBTITLE_EXTENSIONS",
@@ -86,10 +101,16 @@ __all__ = [
     "get_base_dir",
     "guess_language_from_hint",
     "guess_series_and_season",
+    "has_strong_episode_marker",
+    "is_binary_subtitle",
     "normalize_lang_code",
+    "normalize_persian_text",
+    "probe_media_details",
+    "probe_media_info",
     "probe_media_streams",
     "resolve_item_stem",
     "resolve_slot_language",
+    "resolve_vobsub_index",
     "sanitize_output_stem",
     "sanitize_series_name",
 ]

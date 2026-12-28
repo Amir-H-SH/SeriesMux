@@ -115,7 +115,7 @@ def get_theme(name: str) -> ThemeTokens:
 
 
 def build_palette(theme: ThemeTokens) -> QPalette:
-    """Build a native Qt Fusion QPalette matching `theme` so checkmarks and dialogs render crisply."""
+    """Build a native Qt Fusion QPalette matching `theme` for crisp checkmarks and dialogs."""
     pal = QPalette()
     pal.setColor(QPalette.ColorRole.Window, QColor(theme.bg_window))
     pal.setColor(QPalette.ColorRole.WindowText, QColor(theme.text_primary))

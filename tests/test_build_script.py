@@ -53,7 +53,7 @@ class TestBuildScript(unittest.TestCase):
         self.assertIn(f"{fp}{os.pathsep}.", cmd)
         self.assertIn("PySide6.QtWebEngineCore", cmd)
 
-    def test_write_sha256sums_matches_artifact_digest(self) -> None:
+    def test_write_sha256sums_matches_single_and_multi_artifact_digests(self) -> None:
         mod = _load_build_module()
         with tempfile.TemporaryDirectory() as tmp:
             artifact = Path(tmp) / "SeriesMux.exe"
@@ -64,7 +64,22 @@ class TestBuildScript(unittest.TestCase):
             expected = hashlib.sha256(payload).hexdigest()
             self.assertEqual(checksum, expected)
             self.assertEqual(sums_path.name, "SHA256SUMS.txt")
-            self.assertEqual(sums_path.read_text(encoding="utf-8"), f"{expected}  SeriesMux.exe\n")
+            self.assertEqual(
+                sums_path.read_text(encoding="utf-8"),
+                f"{expected}  SeriesMux.exe\n",
+            )
+
+            cli_artifact = Path(tmp) / "SeriesMux-cli.exe"
+            cli_payload = b"seriesmux-cli-binary-test"
+            cli_artifact.write_bytes(cli_payload)
+            expected_cli = hashlib.sha256(cli_payload).hexdigest()
+
+            sums_path2, first_checksum = mod.write_sha256sums([artifact, cli_artifact])
+            self.assertEqual(first_checksum, expected)
+            self.assertEqual(
+                sums_path2.read_text(encoding="utf-8"),
+                f"{expected}  SeriesMux.exe\n{expected_cli}  SeriesMux-cli.exe\n",
+            )
 
 
 if __name__ == "__main__":

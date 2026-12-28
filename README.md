@@ -5,11 +5,11 @@
 **English** | [فارسی (Persian)](README.fa.md)
 
 [![Release](https://img.shields.io/github/v/release/Amir-H-SH/SeriesMux?display_name=tag)](https://github.com/Amir-H-SH/SeriesMux/releases/latest)
-[![CI & Build](https://github.com/Amir-H-SH/SeriesMux/actions/workflows/release.yml/badge.svg)](https://github.com/Amir-H-SH/SeriesMux/actions/workflows/release.yml)
+[![CI & Build](https://img.shields.io/github/actions/workflow/status/Amir-H-SH/SeriesMux/release.yml?label=CI%20%26%20Build)](https://github.com/Amir-H-SH/SeriesMux/actions/workflows/release.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Lossless **MKV** muxer and metadata cleaner for **movies and TV series**—stream-copying video and audio with **zero re-encoding**, stripping download-site spam tags, auto-matching external subtitles and dubs, fixing legacy **Windows-1256** Persian subtitle encodings, and setting clean **VLC** track titles and defaults.
+Lossless **MKV** muxer and metadata cleaner for **movies and multi-season TV series**—stream-copying video, audio, and MKV font attachments with **zero re-encoding**, stripping download-site spam tags and chapters, auto-matching external subtitles and dubs, fixing legacy **Windows-1256** Persian subtitle encodings (including standard `ک/ی` normalization), and setting clean **VLC** track titles and defaults.
 
 <img src="docs/gui-series.png" alt="SeriesMux Desktop GUI — TV Series Mode (Dark Theme)" width="860" />
 
@@ -21,23 +21,25 @@ Lossless **MKV** muxer and metadata cleaner for **movies and TV series**—strea
 
 No Python or FFmpeg installation required—download **`SeriesMux.exe`** directly from the [**Latest Release**](https://github.com/Amir-H-SH/SeriesMux/releases/latest) page (`ffmpeg.exe` and `ffprobe.exe` are already bundled inside).
 
-> **Windows SmartScreen Notice:** Because this open-source executable is not signed with a commercial certificate, Windows may show a *"Windows protected your PC"* prompt on first launch. Click **More info → Run anyway** (you can also verify the binary against `SHA256SUMS.txt` on the release page).
+> **Tip:** You can also drag and drop a movie file or TV season folder directly onto the `SeriesMux.exe` icon in Windows Explorer to launch the GUI with those files preloaded.
+>
+> **Windows SmartScreen Notice:** Because this open-source executable is not signed with a commercial certificate, Windows may show a *"Windows protected your PC"* prompt on first launch. Click **More info → Run anyway** (you can verify the binary against `SHA256SUMS.txt` on the release page).
 
 ---
 
 ## How to Use (Step-by-Step)
 
-### 1. Add Movies or a TV Season
+### 1. Add Movies or TV Seasons
 
-1. Launch **SeriesMux** and **drag & drop** a movie folder, multiple movies, a full TV season folder, or individual files anywhere onto the window—or use **`+ Folder`** / **`+ Files`**.
-2. SeriesMux automatically detects whether your files are **TV episodes** (`S01E01`, `1x02`, `Ep04`) or **standalone movies** (`Inception.2010.1080p.BluRay.mkv`, `12.Angry.Men.1957.mkv`) and adapts output filenames cleanly.
-3. Sidecar subtitles (`.srt`, `.ass`, `.ssa`, `.vtt`, `.sub`) and external audio dubs (`.mka`, `.mp3`, `.aac`, `.ac3`, `.flac`, `.opus`, `.dts`) in the same folder or common subfolders (`subs/`, `dub/`, `audio/`) are discovered and language-tagged automatically.
+1. Launch **SeriesMux** and **drag & drop** a movie folder, multiple movies, one or more TV season folders, or individual files anywhere onto the window—or use **`+ Folder`** / **`+ Files`**.
+2. SeriesMux automatically detects whether your files are **TV episodes** (`S01E01`, `S01E01E02`, `1x02`, `Ep04`, `One Piece - 1089`) or **standalone movies** (`Inception.2010.1080p.BluRay.mkv`, `12.Angry.Men.1957.mkv`, `District.9.1080p.mkv`) and adapts output filenames cleanly without collisions.
+3. Sidecar subtitles (`.srt`, `.ass`, `.ssa`, `.vtt`, `.idx`/`.sub`) and external audio dubs (`.mka`, `.mp3`, `.aac`, `.ac3`, `.flac`, `.opus`, `.dts`) in the same folder or subtitle/dub subfolders (`subs/`, `Subs_Fa/`, `dub/`, `audio/`, `زیرنویس/`, ...) are discovered and language-tagged automatically.
 
 ### 2. Organize Tracks & Defaults
 
-The **first checked Audio** and **first checked Subtitle** are automatically marked as **Default** in VLC and other media players.
+The **first checked Audio** and **first checked Subtitle** are automatically marked as **Default** in VLC and other media players, while `Forced`, `SDH`, and `Commentary` qualifiers/dispositions on secondary tracks are preserved.
 
-- **TV Series Mode (2+ Episodes):** Use the top **`All Episodes (Season Defaults)`** card to drag (`⋮⋮`) or nudge (`▲/▼`) tracks into order, uncheck unwanted ad subtitles or dubs, and edit VLC display titles and ISO 639-2 language codes (`eng`, `fas`, `fra`, ...) for the whole season at once. Expand any individual episode card below to attach a missing file, detach a track, or override a checkbox for that episode only.
+- **TV Series Mode (2+ Episodes, Single or Multi-Season):** Use the top **`All Episodes (Season Defaults)`** card to drag (`⋮⋮`) or nudge (`▲/▼`) tracks into order, uncheck unwanted ad subtitles or dubs, and edit VLC display titles and ISO 639-2 language codes (`eng`, `fas`, `fra`, ...) across all episodes at once. Expand any individual episode card below to attach a missing file, detach a track, or override a checkbox for that episode only.
 - **Movie Mode (Single or Multiple Movies):** Each movie card has **completely independent** track order, titles, language codes, and toggles—reordering subtitles on one movie never affects another. Drop extra `.srt`, `.ass`, or `.mka` files directly onto any movie card to attach them immediately.
 
 <p align="center">
@@ -46,8 +48,8 @@ The **first checked Audio** and **first checked Subtitle** are automatically mar
 
 ### 3. Mux Losslessly & Open Your Output
 
-1. Review or change the **Output** folder (defaults to `SeriesMux_Output` next to your source video).
-2. Click **Start Muxing**—video and audio streams are copied losslessly at disk speed with zero quality loss, spam container tags are stripped automatically, and legacy Persian (`Windows-1256`) or UTF-16 subtitles are converted cleanly to UTF-8.
+1. Review or change the **Output** folder (defaults to `SeriesMux_Output` next to your source video), and toggle **Clean spam tags** or **Strip chapters** as needed.
+2. Click **Start Muxing**—video, audio, and MKV font attachments are copied losslessly at disk speed with real-time progress, spam container tags are stripped, and legacy Persian (`Windows-1256`) or UTF-16 subtitles are converted cleanly to UTF-8.
 3. Click **Open Folder** to view your clean `.mkv` files (or click **Log ▸** anytime to inspect detailed activity).
 
 <p align="center">
@@ -56,26 +58,14 @@ The **first checked Audio** and **first checked Subtitle** are automatically mar
 
 ---
 
-## Troubleshooting
-
-| Issue | Solution |
-|---|---|
-| **Subtitle or dub did not auto-match** | Drag the `.srt` / `.ass` / `.mka` file directly onto the target movie or episode card (or click **`+ Attach Track...`** inside the expanded card). |
-| **Garbled Persian subtitle characters** | SeriesMux automatically detects and converts `Windows-1256` (`cp1256`) and UTF-16 subtitles to UTF-8 before muxing—no manual conversion needed. |
-| **MP4 subtitle fails in MKV container** | MP4 `mov_text` / `tx3g` subtitles are automatically transcoded to `srt` so MKV muxing succeeds cleanly. |
-| **Windows SmartScreen warning** | Click **More info → Run anyway**, or verify the executable hash against `SHA256SUMS.txt`. |
-| **FFmpeg / FFprobe not found (Linux / Source)** | Install FFmpeg (`sudo apt install ffmpeg`) or place `ffmpeg` and `ffprobe` next to `main.py`. |
-
----
-
 ## Key Features
 
-- **100% Lossless Stream Copy:** Copies video and audio streams (`-c:v copy`, `-c:a copy`) without re-encoding—muxes a full season in seconds with zero quality degradation.
-- **Automatic Movies & TV Series Support:** Year-safe filename parser distinguishes TV episodes from standalone movies (`Inception (2010).mkv`, `Dune Part 2 (2024).mkv`) and prevents false episode-number matches on titles containing years or numerals.
-- **Unified Single-Workspace Accordion UI:** Native Light & Dark themes (`PySide6-Essentials`, Windows dark title bar sync, remembered across restarts), collapsible **Season Defaults** master controls for series, and fully independent per-movie track ordering and metadata for movies.
-- **Smart Subtitle Normalization:** Content-aware Persian/English language detection, automatic `Windows-1256` / UTF-16 → UTF-8 conversion in isolated temporary directories, styled `.ass` preservation, and MP4 `mov_text` fallback.
-- **Clean Metadata & VLC Dispositions:** Strips download-site spam container tags by default, sets clean output titles, writes proper ISO 639-2 language codes + `title`/`handler_name`, and flags the first enabled audio and subtitle as Default.
-- **Full Scriptable CLI:** Run `main.py` with arguments for headless automation, `--dry-run` match previews, and batch processing.
+- **100% Lossless Stream & Font Copy:** Copies video, audio, and embedded MKV font attachments (`-map 0:V:0`, `-c:v copy`, `-c:a copy`, `-map 0:t?`) without re-encoding—styled `.ass` anime/movie subtitles keep their embedded fonts intact.
+- **Movies & Multi-Season TV Series:** Year-safe filename parser supports multi-episode files (`S01E01E02`), 4-digit episode numbers (`E1089`), multi-season batches (`S01` + `S02` together), movie editions (`Director's Cut`, `Final Cut`), and collision-free output filenames.
+- **Non-Blocking Native Desktop UI:** Multi-threaded background `ffprobe` scanning, real-time FFmpeg progress reporting, Light & Dark themes (`PySide6-Essentials` + Windows dark title bar sync), and drag-onto-EXE startup loading.
+- **Smart Subtitle Normalization:** Content-aware language detection (safe on large >64 KB UTF-8 files), automatic `Windows-1256` / UTF-16 → UTF-8 conversion with Persian `ک/ی` character normalization, binary VobSub (`.idx`/`.sub`) pass-through, and MP4 `mov_text` → `srt` transcoding.
+- **Clean Metadata, Chapters & VLC Dispositions:** Strips download-site spam container tags (and optionally spam chapters), preserves `Forced` / `SDH` / `Commentary` qualifiers, and flags the first enabled audio and subtitle as `Default`.
+- **Full Scriptable CLI:** Run `main.py` (or `series-mux`) with flags for headless automation, `--dry-run` match previews, and batch processing.
 
 ---
 
@@ -104,6 +94,8 @@ pip install -r requirements.txt
 
 ```bash
 python3 main.py
+# Or open GUI with a folder/file preloaded:
+python3 main.py --gui "./Friends Season 6"
 ```
 
 ### Command-Line Interface (CLI)
@@ -112,8 +104,11 @@ python3 main.py
 # Preview auto-detected episodes and sidecar matches without running FFmpeg
 python3 main.py "./Friends Season 6" --dry-run
 
-# Mux a TV season with external Persian/English subtitles and strip embedded ad subs
-python3 main.py "./Friends Season 6" --sub ./fa_subs --sub ./en_subs --drop-internal-subs
+# Mux a TV season headless with default settings
+python3 main.py --cli "./Friends Season 6"
+
+# Mux with external Persian/English subtitles, strip embedded ad subs, and strip chapters
+python3 main.py "./Friends Season 6" --sub ./fa_subs --sub ./en_subs --drop-internal-subs --strip-chapters
 
 # Add an external dub folder with custom series name, season number, and output folder
 python3 main.py "./Friends Season 6" --dub ./persian_dubs -n "Friends" -s 6 -o ./Cleaned
@@ -129,37 +124,12 @@ Run `python3 main.py --help` to view all CLI options.
 
 ---
 
-## Architecture
-
-```text
-SeriesMux/
-├── main.py                        # Unified entry point (GUI when no args, CLI otherwise)
-├── series_mux/
-│   ├── models.py                  # Shared dataclasses (EpisodeItem, TrackSlot, MuxConfig, ...)
-│   ├── parser.py                  # Year-safe episode/movie parser, filename cleaner & similarity matcher
-│   ├── subtitle.py                # Multi-encoding decoder (UTF-8/UTF-16/CP1256), language detection & ISO-639-2
-│   ├── media.py                   # FFmpeg/FFprobe discovery (including PyInstaller _MEIPASS) & probing
-│   ├── project.py                 # Dynamic project state (Series + Movies, independent overrides & preview)
-│   ├── muxer.py                   # Pure FFmpeg argv builder & cancellable batch mux runner
-│   ├── cli.py                     # Command-line interface
-│   └── ui/
-│       ├── app.py                 # Main PySide6 desktop window (slim header, unified workspace, collapsible log)
-│       ├── widgets.py             # SeasonMasterCard, MediaItemCard, drag-reorder rows & EmptyDropZone
-│       ├── theme.py               # Neutral Native Light & Dark themes (QPalette + QSS + Win DWM titlebar)
-│       ├── dialogs.py             # Quick Guide & About modal with live FFmpeg status
-│       └── worker.py              # QThread background mux worker with clean cancellation
-├── .github/workflows/release.yml  # Automated Linux/Windows CI tests & Windows EXE release builds
-├── scripts/build_exe.py           # Standalone PyInstaller build script with FFmpeg bundling & SHA256SUMS
-└── tests/                         # Unit & real FFmpeg/FFprobe end-to-end integration tests (30 tests)
-```
-
----
-
 ## Testing & Building from Source
 
 ```bash
-# Run the full test suite (warnings treated as errors)
-python3 -W error -m unittest discover -s tests -v
+# Lint and run the full unit, headless UI, and FFmpeg integration test suite
+ruff check .
+QT_QPA_PLATFORM=offscreen python3 -W error -m unittest discover -s tests -v
 
 # Build a standalone executable (requires: pip install -r requirements-dev.txt)
 # Auto-detects ffprobe.exe beside ffmpeg.exe and writes dist/SHA256SUMS.txt
@@ -168,16 +138,7 @@ python3 scripts/build_exe.py --ffmpeg ./ffmpeg.exe
 
 ---
 
-## Roadmap (Next Releases)
+## License & Third-Party Notices
 
-- **Per-track subtitle delay / sync offset:** Apply positive or negative millisecond timing shifts (`-itsoffset`) directly per subtitle track.
-- **Chapter inspection & cleanup:** Preserve, strip, or clean chapter titles inside MKV containers.
-- **Custom output naming templates:** Configurable filename patterns for series episodes (e.g., `{series} - S{season:02d}E{ep:02d}`).
-- **Subtitle `forced` & `hearing-impaired` flags:** Optional MKV track disposition checkboxes beyond `Default`.
-- **Linux AppImage & macOS CI builds:** Prebuilt standalone releases alongside Windows x64.
-
----
-
-## License
-
-MIT License — see [LICENSE](LICENSE) for details.
+- **SeriesMux** source code is licensed under the **MIT License** — see [LICENSE](LICENSE) for details.
+- Standalone Windows releases bundle unmodified **FFmpeg** and **FFprobe** binaries (verified via SHA-256 during CI build), which are licensed under the **GPLv3 / LGPL** (see `FFMPEG-LICENSE.txt` in release assets and [ffmpeg.org/legal.html](https://ffmpeg.org/legal.html)).
