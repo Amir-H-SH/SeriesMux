@@ -1,4 +1,4 @@
-"""Unit tests for series_mux.project."""
+"""Unit tests for series_mux.project (TV series, standalone movies, and per-item overrides)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from series_mux.models import InternalStreamInfo, MatchStatus, MediaKind, TrackOrigin
+from series_mux.models import InternalStreamInfo, MatchStatus, MediaKind, ProjectMode, TrackOrigin
 from series_mux.project import SeriesProject
 
 
@@ -47,6 +47,8 @@ class TestSeriesProject(unittest.TestCase):
             project = SeriesProject(prober=_fake_prober)
             report = project.add_paths([dir_a, vid2])
 
+            self.assertEqual(project.mode, ProjectMode.SERIES)
+            self.assertTrue(project.show_season_master)
             self.assertEqual(sorted(report.added_episodes), [1, 2])
             self.assertEqual(project.series_name, "Friends")
             self.assertEqual(project.season_num, 6)
@@ -56,6 +58,97 @@ class TestSeriesProject(unittest.TestCase):
                 s.language for s in project.subtitle_slots if s.origin == TrackOrigin.EXTERNAL
             }
             self.assertEqual(ext_sub_langs, {"eng", "fas"})
+
+    def test_single_standalone_movie_auto_attaches_arbitrary_sidecars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            movie = root / "Inception.2010.1080p.BluRay.x265.mkv"
+            fa_sub = root / "Farsi_Subtitle_Final.srt"
+            dub = root / "persian_dub.mka"
+            movie.write_bytes(b"movie")
+            fa_sub.write_text("1\n00:00:01,000 --> 00:00:02,000\nسلام به همه\n", encoding="utf-8")
+            dub.write_bytes(b"dub")
+
+            project = SeriesProject(prober=_fake_prober)
+            report = project.add_paths([root])
+
+            self.assertEqual(project.mode, ProjectMode.MOVIE)
+            self.assertFalse(project.show_season_master)
+            self.assertEqual(len(report.added_movies), 1)
+            self.assertEqual(report.matched_external_count, 2)
+            self.assertEqual(report.unmatched_external_files, [])
+
+            preview = project.get_match_preview()
+            self.assertEqual(len(preview), 1)
+            self.assertTrue(preview[0].is_standalone)
+            self.assertEqual(preview[0].display_badge, "Movie")
+            self.assertEqual(preview[0].output_filename, "Inception (2010).mkv")
+            self.assertFalse(preview[0].has_missing_tracks)
+
+            item_key = preview[0].episode_num
+            project.rename_item_output(item_key, "Inception Director Cut")
+            self.assertEqual(project.get_match_preview()[0].output_filename, "Inception Director Cut.mkv")
+
+    def test_multiple_standalone_movies_match_by_name_without_false_missing_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            m1 = root / "Inception.2010.1080p.BluRay.mkv"
+            m2 = root / "Interstellar.2014.1080p.BluRay.mkv"
+            s1_fa = root / "Inception.2010.fa.srt"
+            s1_en = root / "Inception.2010.en.srt"
+            s2_fa = root / "Interstellar.2014.fa.srt"
+            for f in (m1, m2):
+                f.write_bytes(b"v")
+            s1_fa.write_text("1\n00:00:01,000 --> 00:00:02,000\nسلام اول\n", encoding="utf-8")
+            s1_en.write_text("1\n00:00:01,000 --> 00:00:02,000\nHello first\n", encoding="utf-8")
+            s2_fa.write_text("1\n00:00:01,000 --> 00:00:02,000\nسلام دوم\n", encoding="utf-8")
+
+            project = SeriesProject(prober=_fake_prober)
+            report = project.add_paths([root])
+            self.assertEqual(project.mode, ProjectMode.MOVIE)
+            self.assertEqual(len(report.added_movies), 2)
+            self.assertEqual(report.matched_external_count, 3)
+
+            preview = project.get_match_preview()
+            by_name = {r.output_filename: r for r in preview}
+            self.assertIn("Inception (2010).mkv", by_name)
+            self.assertIn("Interstellar (2014).mkv", by_name)
+            self.assertFalse(by_name["Inception (2010).mkv"].has_missing_tracks)
+            self.assertFalse(by_name["Interstellar (2014).mkv"].has_missing_tracks)
+
+            inc_ext_subs = [c for c in by_name["Inception (2010).mkv"].subtitle_cells if c.origin == TrackOrigin.EXTERNAL]
+            int_ext_subs = [c for c in by_name["Interstellar (2014).mkv"].subtitle_cells if c.origin == TrackOrigin.EXTERNAL]
+            self.assertEqual(len(inc_ext_subs), 2)
+            self.assertEqual(len(int_ext_subs), 1)
+
+    def test_per_episode_override_and_season_master_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            v1 = root / "Show.S01E01.mkv"
+            v2 = root / "Show.S01E02.mkv"
+            v1.write_bytes(b"v")
+            v2.write_bytes(b"v")
+
+            project = SeriesProject(prober=_fake_prober)
+            project.add_paths([v1, v2], auto_discover_sidecars=False)
+            slot_id = project.audio_slots[1].slot_id
+
+            # Disable slot_id only on Episode 2
+            project.set_item_slot_enabled(2, slot_id, False)
+            rows = {r.episode_num: r for r in project.get_match_preview()}
+            ep1_cell = next(c for c in rows[1].audio_cells if c.slot_id == slot_id)
+            ep2_cell = next(c for c in rows[2].audio_cells if c.slot_id == slot_id)
+            self.assertEqual(ep1_cell.status, MatchStatus.MATCHED)
+            self.assertFalse(ep1_cell.is_override)
+            self.assertEqual(ep2_cell.status, MatchStatus.DISABLED)
+            self.assertTrue(ep2_cell.is_override)
+
+            # Toggling Season Master clears per-episode overrides cleanly
+            project.set_slot_enabled_all(slot_id, True)
+            rows_after = {r.episode_num: r for r in project.get_match_preview()}
+            ep2_after = next(c for c in rows_after[2].audio_cells if c.slot_id == slot_id)
+            self.assertEqual(ep2_after.status, MatchStatus.MATCHED)
+            self.assertFalse(ep2_after.is_override)
 
     def test_one_by_one_external_subtitles_merge_when_disjoint_and_split_when_overlapping(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

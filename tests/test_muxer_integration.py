@@ -14,6 +14,7 @@ from series_mux.models import (
     EpisodeItem,
     InternalStreamInfo,
     MediaKind,
+    ProjectMode,
     TrackOrigin,
     TrackSlot,
 )
@@ -200,6 +201,47 @@ class TestMuxerEndToEnd(unittest.TestCase):
             self.assertEqual([s["disposition"]["default"] for s in subs], [1, 0])
 
             self.assertEqual(list(out_dir.iterdir()), [out_file])
+
+    def test_standalone_movie_end_to_end_mux(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            movie_dir = root / "Inception"
+            movie_dir.mkdir()
+            out_dir = root / "Out"
+
+            movie_path = movie_dir / "Inception.2010.1080p.BluRay.mkv"
+            self._run_ffmpeg(
+                [
+                    "-f", "lavfi", "-i", "color=c=black:s=160x90:d=1",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-metadata:s:a:0", "language=eng",
+                    "-c:v", "libx264", "-t", "1",
+                    "-c:a", "aac",
+                    str(movie_path),
+                ]
+            )
+            fa_srt = movie_dir / "MySub.srt"
+            fa_srt.write_text("1\n00:00:00,100 --> 00:00:00,900\nسلام از فیلم سینمایی\n", encoding="utf-8")
+
+            project = SeriesProject(prober=probe_media_streams)
+            project.add_paths([movie_dir])
+            self.assertEqual(project.mode, ProjectMode.MOVIE)
+
+            report = BatchMuxRunner().run(
+                project.sorted_episodes(),
+                project.build_mux_config(output_dir=out_dir),
+            )
+            self.assertEqual(report.succeeded_count, 1)
+            out_file = out_dir / "Inception (2010).mkv"
+            self.assertTrue(out_file.is_file())
+
+            info = self._probe_full_json(out_file)
+            self.assertEqual(info["format"]["tags"]["title"], "Inception (2010)")
+            subs = [s for s in info["streams"] if s["codec_type"] == "subtitle"]
+            self.assertEqual(len(subs), 1)
+            self.assertEqual(subs[0]["tags"]["language"], "fas")
+            self.assertEqual(subs[0]["tags"]["title"], "Persian")
 
     def test_mp4_with_mov_text_subtitle_muxes_cleanly_to_mkv(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

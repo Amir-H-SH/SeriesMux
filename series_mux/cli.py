@@ -1,4 +1,4 @@
-"""Command-line interface for SeriesMux."""
+"""Command-line interface for SeriesMux (supports both movies and TV series)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from .media import check_required_binaries
-from .models import MatchStatus, MediaKind, TrackOrigin
+from .models import MatchStatus, MediaKind, ProjectMode, TrackOrigin
 from .muxer import BatchMuxRunner
 from .project import SeriesProject
 
@@ -16,24 +16,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="series-mux",
-        description="Batch MKV muxer and metadata cleaner for TV series.",
+        description="Lossless MKV muxer and metadata cleaner for movies and TV series.",
     )
     parser.add_argument(
         "inputs",
         nargs="+",
-        help="One or more episode video files or directories containing videos.",
+        help="One or more video files (movies or episodes) or directories containing media.",
     )
     parser.add_argument(
         "-n",
         "--name",
         dest="series_name",
-        help="Override auto-detected series name (e.g. 'Friends').",
+        help="Override auto-detected series name (or single movie output name).",
     )
     parser.add_argument(
         "-s",
         "--season",
         type=int,
-        help="Override auto-detected season number.",
+        help="Override auto-detected season number (series mode).",
     )
     parser.add_argument(
         "-o",
@@ -75,16 +75,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Show the episode match preview table without running FFmpeg.",
+        help="Show the match preview table without running FFmpeg.",
     )
     return parser
 
 
 def _print_preview(project: SeriesProject) -> None:
     rows = project.get_match_preview()
-    print(f"\nSeries : {project.series_name} | Season {project.season_num:02d}")
-    print(f"Output : {project.output_dir}")
-    print(f"Episodes: {len(rows)}\n")
+    if project.mode == ProjectMode.MOVIE:
+        print(f"\nMode   : Movie / Standalone ({len(rows)} video(s))")
+    else:
+        print(f"\nSeries : {project.series_name} | Season {project.season_num:02d}")
+        print(f"Items  : {len(rows)}")
+    print(f"Output : {project.output_dir}\n")
 
     for row in rows:
         audio_summary = ", ".join(
@@ -97,8 +100,9 @@ def _print_preview(project: SeriesProject) -> None:
             for c in row.subtitle_cells
             if c.status != MatchStatus.DISABLED
         ) or "None"
+        badge = row.display_badge or f"E{row.episode_num:02d}"
         print(
-            f"  E{row.episode_num:02d} -> {row.output_filename} | "
+            f"  {badge} -> {row.output_filename} | "
             f"Audio[{audio_summary}] | Sub[{sub_summary}]"
         )
     print()
@@ -124,11 +128,15 @@ def run_cli(argv: list[str] | None = None) -> int:
         print(f"[!] {warn}")
 
     if not project.episodes:
-        print("[!] No valid episode videos were found.", file=sys.stderr)
+        print("[!] No valid video files were found.", file=sys.stderr)
         return 1
 
     if args.series_name:
-        project.series_name = args.series_name
+        if project.mode == ProjectMode.MOVIE and len(project.episodes) == 1:
+            only_key = next(iter(project.episodes))
+            project.rename_item_output(only_key, args.series_name)
+        else:
+            project.series_name = args.series_name
     if args.season is not None:
         project.season_num = args.season
     if args.output is not None:

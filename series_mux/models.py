@@ -1,4 +1,4 @@
-"""Core data models for SeriesMux (GUI-independent)."""
+"""Core data models for SeriesMux (GUI-independent, supports movies and TV series)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,14 @@ class MediaKind(str, Enum):
     SUBTITLE = "subtitle"
 
 
+class ProjectMode(str, Enum):
+    """Detected project mode based on loaded video items."""
+
+    EMPTY = "empty"
+    MOVIE = "movie"
+    SERIES = "series"
+
+
 class TrackOrigin(str, Enum):
     """Whether a track originates inside the video file or from external files."""
 
@@ -23,7 +31,7 @@ class TrackOrigin(str, Enum):
 
 
 class MatchStatus(str, Enum):
-    """Per-episode match state for a single track slot in the preview matrix."""
+    """Per-item match state for a single track slot in the preview matrix."""
 
     MATCHED = "matched"
     MISSING = "missing"
@@ -45,7 +53,7 @@ class InternalStreamInfo:
         """Return a concise human-readable description for UI display."""
         label = "Audio" if self.kind == MediaKind.AUDIO else "Sub"
         title_part = f" '{self.title}'" if self.title else ""
-        return f"[Internal] {label} #{self.stream_index + 1} | {self.language} ({self.codec}){title_part}"
+        return f"Internal {label} #{self.stream_index + 1} · {self.language} ({self.codec}){title_part}"
 
 
 @dataclass
@@ -53,8 +61,8 @@ class TrackSlot:
     """Represents one ordered audio or subtitle slot across the batch.
 
     Internal slots reference an embedded stream index (`internal_stream_index`).
-    External slots map episode numbers directly to file paths (`episode_files`),
-    enabling both batch folder matching and per-episode drag-and-drop overrides.
+    External slots map item/episode keys directly to file paths (`episode_files`),
+    enabling batch folder matching, standalone movie matching, and per-item overrides.
     """
 
     slot_id: str
@@ -77,27 +85,34 @@ class TrackSlot:
             idx = (self.internal_stream_index or 0) + 1
             kind_name = "Audio" if self.kind == MediaKind.AUDIO else "Sub"
             codec_part = f" ({self.codec})" if self.codec else ""
-            return f"[Internal] {kind_name} #{idx}{codec_part}"
+            return f"Internal {kind_name} #{idx}{codec_part}"
 
         matched = len(self.episode_files)
-        label_prefix = f"[External: {self.source_label}]" if self.source_label else "[External]"
-        if total_episodes > 0:
-            return f"{label_prefix} {matched}/{total_episodes} episodes matched"
-        return f"{label_prefix} {matched} file(s) loaded"
+        label_prefix = f"External ({self.source_label})" if self.source_label else "External"
+        if total_episodes > 1:
+            return f"{label_prefix} · {matched}/{total_episodes} matched"
+        if matched == 1:
+            only_file = next(iter(self.episode_files.values()))
+            return f"External · {only_file.name}"
+        return f"{label_prefix} · {matched} file(s)"
 
 
 @dataclass
 class EpisodeItem:
-    """Represents a single TV series episode video file and its probed streams."""
+    """Represents a single video item (TV series episode or standalone movie) and its streams."""
 
     episode_num: int
     video_path: Path
     internal_audios: list[InternalStreamInfo] = field(default_factory=list)
     internal_subs: list[InternalStreamInfo] = field(default_factory=list)
     probed: bool = False
+    is_standalone: bool = False
+    custom_stem: str | None = None
+    disabled_slot_ids: set[str] = field(default_factory=set)
+    enabled_slot_ids: set[str] = field(default_factory=set)
 
     def has_internal_stream(self, kind: MediaKind, stream_index: int) -> bool:
-        """Check whether this episode contains the given internal stream index."""
+        """Check whether this video contains the given internal stream index."""
         streams = self.internal_audios if kind == MediaKind.AUDIO else self.internal_subs
         return 0 <= stream_index < len(streams)
 
@@ -108,10 +123,28 @@ class EpisodeItem:
             return streams[stream_index]
         return None
 
+    def is_slot_enabled(self, slot: TrackSlot) -> bool:
+        """Return effective enabled state for `slot` on this item, respecting per-item overrides."""
+        if slot.slot_id in self.disabled_slot_ids:
+            return False
+        if slot.slot_id in self.enabled_slot_ids:
+            return True
+        return slot.enabled
+
+    def has_slot_override(self, slot: TrackSlot) -> bool:
+        """Return True if this item overrides the global enabled flag of `slot`."""
+        return (slot.slot_id in self.disabled_slot_ids and slot.enabled) or (
+            slot.slot_id in self.enabled_slot_ids and not slot.enabled
+        )
+
+
+# Semantic alias for callers referring to both movies and episodes
+MediaItem = EpisodeItem
+
 
 @dataclass(frozen=True)
 class SlotMatchCell:
-    """Status of one track slot for one episode in the preview table."""
+    """Status of one track slot for one video item in the preview matrix."""
 
     slot_id: str
     slot_title: str
@@ -119,21 +152,29 @@ class SlotMatchCell:
     origin: TrackOrigin
     status: MatchStatus
     file_path: Path | None = None
+    language: str = "und"
+    codec: str = ""
+    source_label: str = ""
+    item_enabled: bool = True
+    is_override: bool = False
 
 
 @dataclass(frozen=True)
 class EpisodeMatchRow:
-    """Preview row summarizing an episode and all active track slot matches."""
+    """Preview row summarizing a movie or episode and all relevant track slot matches."""
 
     episode_num: int
     video_path: Path
     output_filename: str
     audio_cells: list[SlotMatchCell]
     subtitle_cells: list[SlotMatchCell]
+    is_standalone: bool = False
+    display_badge: str = ""
+    custom_stem: str | None = None
 
     @property
     def has_missing_tracks(self) -> bool:
-        """Return True if any enabled slot is missing a source for this episode."""
+        """Return True if any enabled slot is missing a source for this item."""
         return any(
             cell.status == MatchStatus.MISSING
             for cell in (*self.audio_cells, *self.subtitle_cells)
@@ -145,6 +186,7 @@ class AddPathsReport:
     """Summary returned after adding files or folders to a SeriesProject."""
 
     added_episodes: list[int] = field(default_factory=list)
+    added_movies: list[int] = field(default_factory=list)
     replaced_episodes: list[int] = field(default_factory=list)
     unmatched_videos: list[Path] = field(default_factory=list)
     created_slots: list[str] = field(default_factory=list)
@@ -168,7 +210,7 @@ class MuxConfig:
 
 @dataclass
 class EpisodeMuxResult:
-    """Outcome of muxing a single episode."""
+    """Outcome of muxing a single video item."""
 
     episode_num: int
     output_path: Path | None

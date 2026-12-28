@@ -1,4 +1,4 @@
-"""Dynamic project state manager supporting folders, multi-file drops, and per-episode overrides."""
+"""Dynamic project state manager supporting movies, TV series, and per-item track overrides."""
 
 from __future__ import annotations
 
@@ -16,15 +16,19 @@ from .models import (
     MatchStatus,
     MediaKind,
     MuxConfig,
+    ProjectMode,
     SlotMatchCell,
     TrackOrigin,
     TrackSlot,
 )
 from .parser import (
     classify_media_path,
+    compute_name_similarity,
     extract_episode_num,
     format_episode_stem,
+    format_movie_stem,
     guess_series_and_season,
+    sanitize_output_stem,
 )
 from .subtitle import detect_subtitle_language, guess_language_from_hint, normalize_lang_code
 
@@ -33,14 +37,16 @@ ProberFn = Callable[[Path], tuple[list[InternalStreamInfo], list[InternalStreamI
 _SIDECAR_SUBDIR_HINTS: frozenset[str] = frozenset(
     {"subs", "subtitles", "sub", "en_subs", "fa_subs", "dub", "dubs", "dub_audio", "audio"}
 )
+_STANDALONE_KEY_BASE = 10_001
 
 
 class SeriesProject:
-    """Manages episodes, internal/external track slots, and match previews."""
+    """Manages movies and TV episodes, internal/external track slots, and match previews."""
 
     def __init__(self, prober: ProberFn | None = None) -> None:
         self._prober: ProberFn = prober or probe_media_streams
         self._slot_counter: int = 0
+        self._standalone_counter: int = _STANDALONE_KEY_BASE
         self.series_name: str = "Series"
         self.season_num: int = 1
         self.output_dir: Path | None = None
@@ -52,9 +58,24 @@ class SeriesProject:
         self._manual_attachments: set[tuple[str, int]] = set()
         self._metadata_initialized: bool = False
 
+    @property
+    def mode(self) -> ProjectMode:
+        """Detect whether the current project holds standalone movies, a series, or nothing."""
+        if not self.episodes:
+            return ProjectMode.EMPTY
+        if all(item.is_standalone for item in self.episodes.values()):
+            return ProjectMode.MOVIE
+        return ProjectMode.SERIES
+
+    @property
+    def show_season_master(self) -> bool:
+        """Return True when the Season Defaults master row should be displayed (2+ series episodes)."""
+        return self.mode == ProjectMode.SERIES and len(self.episodes) > 1
+
     def clear(self) -> None:
-        """Reset all episodes, slots, and inferred metadata."""
+        """Reset all items, slots, and inferred metadata."""
         self._slot_counter = 0
+        self._standalone_counter = _STANDALONE_KEY_BASE
         self.series_name = "Series"
         self.season_num = 1
         self.output_dir = None
@@ -67,6 +88,13 @@ class SeriesProject:
     def _next_slot_id(self, prefix: str) -> str:
         self._slot_counter += 1
         return f"{prefix}_{self._slot_counter}"
+
+    def _next_standalone_key(self) -> int:
+        while self._standalone_counter in self.episodes:
+            self._standalone_counter += 1
+        key = self._standalone_counter
+        self._standalone_counter += 1
+        return key
 
     def _get_slot_list(self, kind: MediaKind) -> list[TrackSlot]:
         if kind == MediaKind.AUDIO:
@@ -87,7 +115,7 @@ class SeriesProject:
         paths: Iterable[str | Path],
         auto_discover_sidecars: bool = True,
     ) -> AddPathsReport:
-        """Add any combination of folders and files (videos, audio, subtitles)."""
+        """Add any combination of folders and files (movies, episodes, audio, subtitles)."""
         report = AddPathsReport()
         video_files: list[Path] = []
         audio_files: list[Path] = []
@@ -111,38 +139,59 @@ class SeriesProject:
 
         for vpath in sorted(set(video_files)):
             ep_num = extract_episode_num(vpath)
-            if ep_num is None:
-                report.unmatched_videos.append(vpath)
-                report.warnings.append(f"Could not detect episode number for '{vpath.name}'.")
-                continue
+            if ep_num is not None:
+                item = EpisodeItem(episode_num=ep_num, video_path=vpath, is_standalone=False)
+                self._probe_item(item, report)
 
-            item = EpisodeItem(episode_num=ep_num, video_path=vpath)
-            try:
-                int_audios, int_subs = self._prober(vpath)
-                item.internal_audios = int_audios
-                item.internal_subs = int_subs
-                item.probed = True
-            except MediaProbeError as exc:
-                report.warnings.append(str(exc))
+                if ep_num in self.episodes:
+                    report.replaced_episodes.append(ep_num)
+                    report.warnings.append(
+                        f"Episode {ep_num:02d} replaced: '{self.episodes[ep_num].video_path.name}' -> '{vpath.name}'."
+                    )
+                else:
+                    report.added_episodes.append(ep_num)
 
-            if ep_num in self.episodes:
-                report.replaced_episodes.append(ep_num)
-                report.warnings.append(
-                    f"Episode {ep_num:02d} replaced: '{self.episodes[ep_num].video_path.name}' -> '{vpath.name}'."
-                )
+                self.episodes[ep_num] = item
+                self._sync_internal_slots_from_episode(item)
+
+                if not self._metadata_initialized or self.series_name == "Series":
+                    guessed_name, guessed_season = guess_series_and_season(vpath)
+                    self.series_name = guessed_name
+                    self.season_num = guessed_season
+                    if self.output_dir is None:
+                        self.output_dir = vpath.parent / "SeriesMux_Output"
+                    self._metadata_initialized = True
             else:
-                report.added_episodes.append(ep_num)
+                # Standalone movie or single video (no episode number required)
+                existing_key = next(
+                    (
+                        k
+                        for k, existing in self.episodes.items()
+                        if existing.is_standalone and existing.video_path == vpath
+                    ),
+                    None,
+                )
+                item_key = existing_key if existing_key is not None else self._next_standalone_key()
+                item = EpisodeItem(
+                    episode_num=item_key,
+                    video_path=vpath,
+                    is_standalone=True,
+                    custom_stem=format_movie_stem(vpath),
+                )
+                self._probe_item(item, report)
 
-            self.episodes[ep_num] = item
-            self._sync_internal_slots_from_episode(item)
+                if existing_key is not None:
+                    report.replaced_episodes.append(item_key)
+                else:
+                    report.added_movies.append(item_key)
 
-            if not self._metadata_initialized:
-                guessed_name, guessed_season = guess_series_and_season(vpath)
-                self.series_name = guessed_name
-                self.season_num = guessed_season
+                self.episodes[item_key] = item
+                self._sync_internal_slots_from_episode(item)
+
                 if self.output_dir is None:
                     self.output_dir = vpath.parent / "SeriesMux_Output"
-                self._metadata_initialized = True
+                if not self._metadata_initialized:
+                    self._metadata_initialized = True
 
         if audio_files:
             grouped_audio = self._group_external_audio(sorted(set(audio_files)))
@@ -179,6 +228,51 @@ class SeriesProject:
                 report.unmatched_external_files.extend(unmatched)
 
         return report
+
+    def _probe_item(self, item: EpisodeItem, report: AddPathsReport) -> None:
+        try:
+            int_audios, int_subs = self._prober(item.video_path)
+            item.internal_audios = int_audios
+            item.internal_subs = int_subs
+            item.probed = True
+        except MediaProbeError as exc:
+            report.warnings.append(str(exc))
+
+    def _match_external_file_key(self, fpath: Path) -> int | None:
+        """Resolve which episode or standalone movie key an external track file belongs to."""
+        ep = extract_episode_num(fpath)
+        if ep is not None:
+            if ep in self.episodes and not self.episodes[ep].is_standalone:
+                return ep
+            if self.mode != ProjectMode.MOVIE:
+                return ep
+
+        standalones = [it for it in self.episodes.values() if it.is_standalone]
+        if len(standalones) == 1:
+            return standalones[0].episode_num
+
+        if len(standalones) > 1:
+            scored: list[tuple[float, int]] = []
+            for movie in standalones:
+                score = compute_name_similarity(fpath, movie.video_path)
+                if fpath.parent == movie.video_path.parent:
+                    score += 0.25
+                elif fpath.parent.parent == movie.video_path.parent:
+                    score += 0.15
+                scored.append((score, movie.episode_num))
+
+            scored.sort(key=lambda pair: pair[0], reverse=True)
+            best_score, best_key = scored[0]
+            second_score = scored[1][0]
+            if best_score >= 0.45 and (best_score - second_score) >= 0.15:
+                return best_key
+
+            # Fall back to unique video residing in the exact same directory
+            same_dir = [m for m in standalones if m.video_path.parent == fpath.parent]
+            if len(same_dir) == 1:
+                return same_dir[0].episode_num
+
+        return None
 
     def add_external_track_source(
         self,
@@ -223,9 +317,9 @@ class SeriesProject:
         episode_files: dict[int, Path] = {}
         unmatched: list[Path] = []
         for fpath in unique_files:
-            ep = extract_episode_num(fpath)
-            if ep is not None:
-                episode_files[ep] = fpath
+            key = self._match_external_file_key(fpath)
+            if key is not None:
+                episode_files[key] = fpath
             else:
                 unmatched.append(fpath)
 
@@ -264,14 +358,14 @@ class SeriesProject:
         file_path: str | Path,
         slot_id: str | None = None,
     ) -> TrackSlot:
-        """Attach a single audio or subtitle file directly to `episode_num`."""
+        """Attach a single audio or subtitle file directly to an episode or movie."""
         if episode_num not in self.episodes:
-            raise KeyError(f"Episode {episode_num} is not in the project.")
+            raise KeyError(f"Item {episode_num} is not in the project.")
 
         p = Path(file_path).expanduser().resolve()
         kind = classify_media_path(p)
         if kind not in {MediaKind.AUDIO, MediaKind.SUBTITLE}:
-            raise ValueError(f"Unsupported track file for episode attachment: '{p.name}'")
+            raise ValueError(f"Unsupported track file for attachment: '{p.name}'")
 
         target_slot: TrackSlot | None = None
         if slot_id is not None:
@@ -288,7 +382,7 @@ class SeriesProject:
             missing_slot = next((s for s in same_lang_slots if episode_num not in s.episode_files), None)
             if missing_slot is not None:
                 target_slot = missing_slot
-            elif same_lang_slots:
+            elif same_lang_slots and not self.episodes[episode_num].is_standalone:
                 target_slot = same_lang_slots[0]
             else:
                 prefix = "ext_a" if kind == MediaKind.AUDIO else "ext_s"
@@ -316,7 +410,45 @@ class SeriesProject:
             return False
         removed = slot.episode_files.pop(episode_num, None) is not None
         self._manual_attachments.discard((slot_id, episode_num))
+        # Clean up empty external slots in movie mode so detached tracks vanish cleanly
+        if removed and not slot.episode_files and self.mode == ProjectMode.MOVIE:
+            self.remove_slot(slot_id)
         return removed
+
+    def set_slot_enabled_all(self, slot_id: str, enabled: bool) -> bool:
+        """Toggle a track slot across the entire season and clear per-item overrides for it."""
+        slot = self.get_slot(slot_id)
+        if slot is None:
+            return False
+        slot.enabled = enabled
+        for item in self.episodes.values():
+            item.disabled_slot_ids.discard(slot_id)
+            item.enabled_slot_ids.discard(slot_id)
+        return True
+
+    def set_item_slot_enabled(self, episode_num: int, slot_id: str, enabled: bool) -> bool:
+        """Toggle a track for one specific movie/episode (or globally if only one item exists)."""
+        item = self.episodes.get(episode_num)
+        slot = self.get_slot(slot_id)
+        if item is None or slot is None:
+            return False
+
+        if len(self.episodes) <= 1:
+            slot.enabled = enabled
+            item.disabled_slot_ids.discard(slot_id)
+            item.enabled_slot_ids.discard(slot_id)
+            return True
+
+        if enabled == slot.enabled:
+            item.disabled_slot_ids.discard(slot_id)
+            item.enabled_slot_ids.discard(slot_id)
+        elif enabled:
+            item.enabled_slot_ids.add(slot_id)
+            item.disabled_slot_ids.discard(slot_id)
+        else:
+            item.disabled_slot_ids.add(slot_id)
+            item.enabled_slot_ids.discard(slot_id)
+        return True
 
     def reorder_slot(self, kind: MediaKind, from_index: int, to_index: int) -> None:
         """Move a track slot from `from_index` to `to_index`."""
@@ -327,6 +459,14 @@ class SeriesProject:
             return
         item = slots.pop(from_index)
         slots.insert(to_index, item)
+
+    def move_slot_by_id(self, kind: MediaKind, source_slot_id: str, target_slot_id: str) -> None:
+        """Move `source_slot_id` to the current position of `target_slot_id`."""
+        slots = self._get_slot_list(kind)
+        ids = [s.slot_id for s in slots]
+        if source_slot_id not in ids or target_slot_id not in ids:
+            return
+        self.reorder_slot(kind, ids.index(source_slot_id), ids.index(target_slot_id))
 
     def remove_slot(self, slot_id: str) -> bool:
         """Delete an external track slot by ID (internal slots are disabled instead)."""
@@ -340,46 +480,99 @@ class SeriesProject:
                     self._manual_attachments = {
                         pair for pair in self._manual_attachments if pair[0] != slot_id
                     }
+                    for item in self.episodes.values():
+                        item.disabled_slot_ids.discard(slot_id)
+                        item.enabled_slot_ids.discard(slot_id)
                     return True
         return False
 
     def remove_episode(self, episode_num: int) -> bool:
-        """Remove an episode from the batch."""
-        return self.episodes.pop(episode_num, None) is not None
+        """Remove a movie or episode from the batch."""
+        removed = self.episodes.pop(episode_num, None) is not None
+        if removed:
+            for slot in list((*self.audio_slots, *self.subtitle_slots)):
+                if slot.origin == TrackOrigin.EXTERNAL:
+                    slot.episode_files.pop(episode_num, None)
+                    self._manual_attachments.discard((slot.slot_id, episode_num))
+            if not self.episodes:
+                self.audio_slots.clear()
+                self.subtitle_slots.clear()
+                self._manual_attachments.clear()
+                self._metadata_initialized = False
+        return removed
+
+    def rename_item_output(self, episode_num: int, new_stem: str) -> str:
+        """Set a custom output filename stem for an item (empty string resets series episode default)."""
+        item = self.episodes.get(episode_num)
+        if item is None:
+            raise KeyError(f"Item {episode_num} does not exist.")
+        trimmed = new_stem.strip()
+        if not trimmed and not item.is_standalone:
+            item.custom_stem = None
+            return format_episode_stem(self.series_name, self.season_num, item.episode_num)
+        sanitized = sanitize_output_stem(trimmed, fallback=format_movie_stem(item.video_path))
+        item.custom_stem = sanitized
+        return sanitized
 
     def renumber_episode(self, old_num: int, new_num: int) -> None:
-        """Manually reassign an episode's number."""
+        """Manually reassign an episode's number (also converts a standalone movie into an episode)."""
         if old_num not in self.episodes:
             raise KeyError(f"Episode {old_num} does not exist.")
         if new_num < 0:
             raise ValueError("Episode number must be non-negative.")
-        if old_num == new_num:
+        if old_num == new_num and not self.episodes[old_num].is_standalone:
             return
-        if new_num in self.episodes:
+        if new_num in self.episodes and new_num != old_num:
             raise ValueError(f"Episode {new_num:02d} already exists in the project.")
 
         item = self.episodes.pop(old_num)
+        was_standalone = item.is_standalone
         item.episode_num = new_num
+        item.is_standalone = False
+        if was_standalone:
+            item.custom_stem = None
         self.episodes[new_num] = item
 
         for slot in (*self.audio_slots, *self.subtitle_slots):
-            if (slot.slot_id, old_num) in self._manual_attachments and old_num in slot.episode_files:
+            should_move = (
+                was_standalone or (slot.slot_id, old_num) in self._manual_attachments
+            ) and old_num in slot.episode_files
+            if should_move:
                 file_path = slot.episode_files.pop(old_num)
                 slot.episode_files[new_num] = file_path
-                self._manual_attachments.discard((slot.slot_id, old_num))
-                self._manual_attachments.add((slot.slot_id, new_num))
+                if (slot.slot_id, old_num) in self._manual_attachments:
+                    self._manual_attachments.discard((slot.slot_id, old_num))
+                    self._manual_attachments.add((slot.slot_id, new_num))
 
     def sorted_episodes(self) -> list[EpisodeItem]:
-        """Return all episodes sorted ascending by episode number."""
-        return [self.episodes[k] for k in sorted(self.episodes)]
+        """Return all series episodes (ascending) followed by standalone movies (insertion order)."""
+        return sorted(
+            self.episodes.values(),
+            key=lambda e: (1 if e.is_standalone else 0, e.episode_num),
+        )
 
     def get_match_preview(self) -> list[EpisodeMatchRow]:
-        """Build the per-episode preview matrix showing matched and missing tracks."""
+        """Build the per-item preview matrix showing matched, disabled, and missing tracks."""
         rows: list[EpisodeMatchRow] = []
-        for ep in self.sorted_episodes():
-            stem = format_episode_stem(self.series_name, self.season_num, ep.episode_num)
-            audio_cells = [self._evaluate_cell(ep, slot) for slot in self.audio_slots]
-            sub_cells = [self._evaluate_cell(ep, slot) for slot in self.subtitle_slots]
+        items = self.sorted_episodes()
+        standalone_count = sum(1 for it in items if it.is_standalone)
+        standalone_idx = 0
+
+        for ep in items:
+            if ep.is_standalone:
+                standalone_idx += 1
+                stem = ep.custom_stem or format_movie_stem(ep.video_path)
+                badge = "Movie" if standalone_count == 1 else f"Movie {standalone_idx}"
+                audio_cells = self._evaluate_standalone_cells(ep, self.audio_slots)
+                sub_cells = self._evaluate_standalone_cells(ep, self.subtitle_slots)
+            else:
+                stem = ep.custom_stem or format_episode_stem(
+                    self.series_name, self.season_num, ep.episode_num
+                )
+                badge = f"E{ep.episode_num:02d}"
+                audio_cells = [self._evaluate_cell(ep, slot) for slot in self.audio_slots]
+                sub_cells = [self._evaluate_cell(ep, slot) for slot in self.subtitle_slots]
+
             rows.append(
                 EpisodeMatchRow(
                     episode_num=ep.episode_num,
@@ -387,6 +580,9 @@ class SeriesProject:
                     output_filename=f"{stem}.mkv",
                     audio_cells=audio_cells,
                     subtitle_cells=sub_cells,
+                    is_standalone=ep.is_standalone,
+                    display_badge=badge,
+                    custom_stem=ep.custom_stem,
                 )
             )
         return rows
@@ -405,35 +601,64 @@ class SeriesProject:
             strip_global_metadata=self.strip_global_metadata,
         )
 
+    def _evaluate_standalone_cells(
+        self, ep: EpisodeItem, slots: list[TrackSlot]
+    ) -> list[SlotMatchCell]:
+        """Include only internal streams present on this movie and external files attached to it."""
+        cells: list[SlotMatchCell] = []
+        for slot in slots:
+            if slot.origin == TrackOrigin.INTERNAL:
+                idx = slot.internal_stream_index or 0
+                if ep.probed and not ep.has_internal_stream(slot.kind, idx):
+                    continue
+                cells.append(self._evaluate_cell(ep, slot))
+            elif ep.episode_num in slot.episode_files:
+                cells.append(self._evaluate_cell(ep, slot))
+        return cells
+
     def _evaluate_cell(self, ep: EpisodeItem, slot: TrackSlot) -> SlotMatchCell:
-        if not slot.enabled:
-            return SlotMatchCell(
-                slot_id=slot.slot_id,
-                slot_title=slot.title,
-                kind=slot.kind,
-                origin=slot.origin,
-                status=MatchStatus.DISABLED,
-            )
+        item_enabled = ep.is_slot_enabled(slot)
+        is_override = ep.has_slot_override(slot)
 
         if slot.origin == TrackOrigin.INTERNAL:
             idx = slot.internal_stream_index or 0
+            stream = ep.get_internal_stream(slot.kind, idx)
+            codec = stream.codec if stream else slot.codec
             present = (not ep.probed) or ep.has_internal_stream(slot.kind, idx)
+            if not item_enabled:
+                status = MatchStatus.DISABLED
+            else:
+                status = MatchStatus.MATCHED if present else MatchStatus.MISSING
             return SlotMatchCell(
                 slot_id=slot.slot_id,
                 slot_title=slot.title,
                 kind=slot.kind,
                 origin=slot.origin,
-                status=MatchStatus.MATCHED if present else MatchStatus.MISSING,
+                status=status,
+                language=slot.language,
+                codec=codec,
+                source_label=stream.format_summary() if stream else slot.source_label,
+                item_enabled=item_enabled,
+                is_override=is_override,
             )
 
         ext_path = slot.episode_files.get(ep.episode_num)
+        if not item_enabled:
+            status = MatchStatus.DISABLED
+        else:
+            status = MatchStatus.MATCHED if ext_path is not None else MatchStatus.MISSING
+
         return SlotMatchCell(
             slot_id=slot.slot_id,
             slot_title=slot.title,
             kind=slot.kind,
             origin=slot.origin,
-            status=MatchStatus.MATCHED if ext_path is not None else MatchStatus.MISSING,
+            status=status,
             file_path=ext_path,
+            language=slot.language,
+            source_label=slot.source_label,
+            item_enabled=item_enabled,
+            is_override=is_override,
         )
 
     def _sync_internal_slots_from_episode(self, ep: EpisodeItem) -> None:

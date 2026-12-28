@@ -8,10 +8,13 @@ from pathlib import Path
 from series_mux.models import MediaKind
 from series_mux.parser import (
     classify_media_path,
+    compute_name_similarity,
     extract_episode_num,
     extract_season_num,
     format_episode_stem,
+    format_movie_stem,
     guess_series_and_season,
+    sanitize_output_stem,
     sanitize_series_name,
 )
 
@@ -34,13 +37,42 @@ class TestParser(unittest.TestCase):
             with self.subTest(filename=filename):
                 self.assertEqual(extract_episode_num(filename), expected)
 
-    def test_extract_episode_num_avoids_technical_number_traps(self) -> None:
+    def test_extract_episode_num_avoids_technical_number_traps_and_movies(self) -> None:
         self.assertIsNone(extract_episode_num("Movie.2024.1920x1080.10bit.x265.DDP5.1.mkv"))
         self.assertIsNone(extract_episode_num("Bonus_Feature_720p_AAC2.0_H.264.mp4"))
+        self.assertIsNone(extract_episode_num("Inception.2010.1080p.BluRay.x265.mkv"))
+        self.assertIsNone(extract_episode_num("12.Angry.Men.1957.1080p.BluRay.mkv"))
+        self.assertIsNone(extract_episode_num("Spider-Man.2.2004.1080p.WEB-DL.mkv"))
+        self.assertIsNone(extract_episode_num("300.2006.BluRay.1080p.mkv"))
+        self.assertIsNone(extract_episode_num("Dune.Part.2.2024.1080p.WEB-DL.mkv"))
         self.assertEqual(
             extract_episode_num("Friends.S06E14.1920x1080.10bit.x265.AAC2.0.mkv"),
             14,
         )
+
+    def test_format_movie_stem_and_similarity(self) -> None:
+        self.assertEqual(
+            format_movie_stem("Inception.2010.1080p.BluRay.x265-RARBG.mkv"),
+            "Inception (2010)",
+        )
+        self.assertEqual(
+            format_movie_stem("1917.2019.1080p.WEB-DL.mkv"),
+            "1917 (2019)",
+        )
+        self.assertEqual(
+            format_movie_stem("Spider-Man.2.2004.720p.BluRay.mkv"),
+            "Spider-Man 2 (2004)",
+        )
+        self.assertEqual(
+            format_movie_stem("My_Short_Film_1080p_x264.mp4"),
+            "My Short Film",
+        )
+        self.assertEqual(sanitize_output_stem("Inception: Cut?.mkv"), "Inception Cut")
+
+        sim_match = compute_name_similarity("Inception.2010.fa.srt", "Inception.2010.1080p.BluRay.mkv")
+        sim_miss = compute_name_similarity("Inception.2010.fa.srt", "Interstellar.2014.1080p.BluRay.mkv")
+        self.assertGreater(sim_match, 0.9)
+        self.assertEqual(sim_miss, 0.0)
 
     def test_extract_season_from_filename_and_parent_folder(self) -> None:
         self.assertEqual(extract_season_num("Friends.S06E01.mkv"), 6)

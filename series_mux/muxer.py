@@ -19,7 +19,7 @@ from .models import (
     TrackOrigin,
     TrackSlot,
 )
-from .parser import format_episode_stem
+from .parser import format_episode_stem, format_movie_stem
 from .subtitle import convert_subtitle_to_utf8, guess_language_from_hint, normalize_lang_code
 
 _MKV_INCOMPATIBLE_SUB_CODECS: frozenset[str] = frozenset({"mov_text", "tx3g"})
@@ -36,6 +36,15 @@ def resolve_slot_language(slot: TrackSlot) -> str:
     return inferred
 
 
+def resolve_item_stem(episode: EpisodeItem, config: MuxConfig) -> str:
+    """Compute the final output stem for either a standalone movie or a series episode."""
+    if episode.custom_stem:
+        return episode.custom_stem
+    if episode.is_standalone:
+        return format_movie_stem(episode.video_path)
+    return format_episode_stem(config.series_name, config.season_num, episode.episode_num)
+
+
 def build_ffmpeg_command(
     ffmpeg_bin: str,
     episode: EpisodeItem,
@@ -46,7 +55,7 @@ def build_ffmpeg_command(
     prepared_external_subs: dict[str, Path],
     strip_global_metadata: bool = True,
 ) -> list[str]:
-    """Construct the deterministic FFmpeg argv list for muxing a single episode."""
+    """Construct the deterministic FFmpeg argv list for muxing a single video item."""
     cmd: list[str] = [
         ffmpeg_bin,
         "-y",
@@ -61,8 +70,8 @@ def build_ffmpeg_command(
     ext_audio_inputs: dict[str, int] = {}
     ext_sub_inputs: dict[str, int] = {}
 
-    enabled_audios = [s for s in audio_slots if s.enabled]
-    enabled_subs = [s for s in subtitle_slots if s.enabled]
+    enabled_audios = [s for s in audio_slots if episode.is_slot_enabled(s)]
+    enabled_subs = [s for s in subtitle_slots if episode.is_slot_enabled(s)]
 
     for slot in enabled_audios:
         if slot.origin == TrackOrigin.EXTERNAL and episode.episode_num in slot.episode_files:
@@ -167,19 +176,20 @@ class BatchMuxRunner:
         on_progress: ProgressCallback | None = None,
         cancel_event: threading.Event | None = None,
     ) -> BatchMuxReport:
-        """Mux all episodes sequentially and return a structured `BatchMuxReport`."""
+        """Mux all items sequentially and return a structured `BatchMuxReport`."""
         log = on_log or (lambda _msg: None)
         report = BatchMuxReport()
 
         config.output_dir.mkdir(parents=True, exist_ok=True)
-        sorted_eps = sorted(episodes, key=lambda e: e.episode_num)
+        sorted_eps = sorted(episodes, key=lambda e: (1 if e.is_standalone else 0, e.episode_num))
         total = len(sorted_eps)
-        log(f"[*] Starting batch mux for {total} episode(s) -> '{config.output_dir}'")
+        item_word = "video(s)" if all(e.is_standalone for e in sorted_eps) else "episode(s)"
+        log(f"[*] Starting mux for {total} {item_word} -> '{config.output_dir}'")
 
         for idx, ep in enumerate(sorted_eps, start=1):
             if cancel_event and cancel_event.is_set():
                 report.cancelled = True
-                log("[!] Batch mux cancelled by user.")
+                log("[!] Mux job cancelled by user.")
                 break
 
             result = self._mux_single_episode(ep, config, log, cancel_event)
@@ -187,7 +197,8 @@ class BatchMuxRunner:
 
             if result.cancelled:
                 report.cancelled = True
-                log(f"[!] Cancelled while muxing Episode {ep.episode_num:02d}.")
+                label = ep.video_path.name if ep.is_standalone else f"Episode {ep.episode_num:02d}"
+                log(f"[!] Cancelled while muxing {label}.")
                 break
 
             if on_progress:
@@ -207,25 +218,31 @@ class BatchMuxRunner:
         log: LogCallback,
         cancel_event: threading.Event | None,
     ) -> EpisodeMuxResult:
-        stem = format_episode_stem(config.series_name, config.season_num, episode.episode_num)
+        stem = resolve_item_stem(episode, config)
         out_path = config.output_dir / f"{stem}{config.output_extension}"
-        warnings: list[str] = []
+        try:
+            if out_path.resolve() == episode.video_path.resolve():
+                out_path = config.output_dir / f"{stem}_muxed{config.output_extension}"
+        except OSError:
+            pass
 
-        log(f"[*] Muxing Episode {episode.episode_num:02d} -> {out_path.name}")
+        warnings: list[str] = []
+        label = f"'{episode.video_path.name}'" if episode.is_standalone else f"Episode {episode.episode_num:02d}"
+        log(f"[*] Muxing {label} -> {out_path.name}")
 
         with tempfile.TemporaryDirectory(prefix="seriesmux_") as tmp_dir_str:
             tmp_dir = Path(tmp_dir_str)
             prepared_subs: dict[str, Path] = {}
 
             for slot in config.subtitle_slots:
-                if not slot.enabled or slot.origin != TrackOrigin.EXTERNAL:
+                if not episode.is_slot_enabled(slot) or slot.origin != TrackOrigin.EXTERNAL:
                     continue
                 src_sub = slot.episode_files.get(episode.episode_num)
                 if src_sub is None:
                     continue
 
                 ext = src_sub.suffix.lower() or ".srt"
-                temp_sub_path = tmp_dir / f"{slot.slot_id}_ep{episode.episode_num}{ext}"
+                temp_sub_path = tmp_dir / f"{slot.slot_id}_item{episode.episode_num}{ext}"
                 ok, info = convert_subtitle_to_utf8(src_sub, temp_sub_path)
                 if ok:
                     prepared_subs[slot.slot_id] = temp_sub_path
@@ -297,7 +314,7 @@ class BatchMuxRunner:
             _, stderr_text = proc.communicate()
             if proc.returncode != 0:
                 err = stderr_text.strip() or f"ffmpeg exited with status {proc.returncode}"
-                log(f"  [!] FFmpeg error on Episode {episode.episode_num:02d}: {err}")
+                log(f"  [!] FFmpeg error on {label}: {err}")
                 self._cleanup_partial_output(out_path)
                 return EpisodeMuxResult(
                     episode_num=episode.episode_num,
